@@ -48,7 +48,7 @@ from models import (
     WeeklyReport,
 )
 
-APP_VERSION = "0.29.0"
+APP_VERSION = "0.29.1"
 # 与 frontend/src/legal/changelog.js 的 AGREEMENT_VERSION 保持同步（核对用户看到的协议是否最新）
 AGREEMENT_VERSION = "2026-12-04"
 _STARTED_AT = datetime.now(timezone.utc)
@@ -679,9 +679,17 @@ async def build_diagnostics(db: AsyncSession, user: User) -> dict:
                     select(func.count(FeedbackSnapshot.id))
                     .join(Student, FeedbackSnapshot.student_id == Student.id)
                     .join(Assignment, FeedbackSnapshot.assignment_id == Assignment.id)
+                    .join(
+                        Submission,
+                        and_(
+                            FeedbackSnapshot.student_id == Submission.student_id,
+                            FeedbackSnapshot.assignment_id == Submission.assignment_id,
+                        ),
+                    )
                     .join(Class, Student.class_id == Class.id)
                     .where(
                         Class.owner_uid == user.uid,
+                        Submission.status.not_in(("未交", "免批")),
                         (Assignment.lesson_no < Student.first_lesson_no)
                         | and_(
                             Student.last_lesson_no.is_not(None),

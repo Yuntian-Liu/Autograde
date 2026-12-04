@@ -169,6 +169,7 @@ async def preview_participation(
     marked_exempt = 0
     restored_pending = 0
     cleared_confirmations = 0
+    cleared_feedback = 0
     for assignment in assignments:
         submission = submission_map.get(assignment.id)
         participates = student_participates(
@@ -192,7 +193,12 @@ async def preview_participation(
             reasons.append("已有成绩")
         if assignment.id in error_assignment_ids:
             reasons.append("已有错题")
-        if assignment.id in snapshot_assignment_ids:
+        default_feedback = bool(
+            submission
+            and submission.status in ("未交", EXEMPT_STATUS)
+            and assignment.id in snapshot_assignment_ids
+        )
+        if assignment.id in snapshot_assignment_ids and not default_feedback:
             reasons.append("已有反馈")
         if assignment.id in marked_assignment_ids:
             reasons.append("已有提交登记")
@@ -210,11 +216,14 @@ async def preview_participation(
             **item,
             "action": "convert" if converts else "derived",
             "clears_confirmation": clears_confirmation,
+            "clears_feedback": default_feedback,
         })
         if converts:
             marked_exempt += 1
         if clears_confirmation:
             cleared_confirmations += 1
+        if default_feedback:
+            cleared_feedback += 1
 
     return {
         "student_id": student.id,
@@ -232,6 +241,7 @@ async def preview_participation(
         "marked_exempt": marked_exempt,
         "restored_pending": restored_pending,
         "cleared_confirmations": cleared_confirmations,
+        "cleared_feedback": cleared_feedback,
     }
 
 
@@ -277,6 +287,17 @@ async def apply_participation(
             )
         )
 
+    feedback_assignment_ids = [
+        item["id"] for item in preview["exempt_assignments"] if item["clears_feedback"]
+    ]
+    if feedback_assignment_ids:
+        await db.execute(
+            delete(FeedbackSnapshot).where(
+                FeedbackSnapshot.student_id == student.id,
+                FeedbackSnapshot.assignment_id.in_(feedback_assignment_ids),
+            )
+        )
+
     restore_ids = [item["id"] for item in preview["restore_assignments"]]
     if restore_ids:
         submissions = (
@@ -306,6 +327,7 @@ async def apply_participation(
         "marked_exempt": preview["marked_exempt"],
         "restored_pending": preview["restored_pending"],
         "cleared_confirmations": preview["cleared_confirmations"],
+        "cleared_feedback": preview["cleared_feedback"],
         "exempt_assignment_ids": assignment_ids,
         "restore_assignment_ids": restore_ids,
     }

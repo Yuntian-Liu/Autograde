@@ -105,7 +105,7 @@ async def preview_student_participation(
         db, student, body.first_lesson_no, body.last_lesson_no
     )
     logger.info(
-        "student_participation_preview uid=%s class=%s student=%s first=%s last=%s exempt=%s restored=%s conflicts=%s",
+        "student_participation_preview uid=%s class=%s student=%s first=%s last=%s exempt=%s restored=%s conflicts=%s default_feedback=%s",
         user.uid,
         student.class_id,
         student.id,
@@ -114,6 +114,7 @@ async def preview_student_participation(
         len(result["exempt_assignments"]),
         len(result["restore_assignments"]),
         len(result["conflicts"]),
+        result["cleared_feedback"],
     )
     return result
 
@@ -153,7 +154,7 @@ async def update_student_participation(
         await db.rollback()
         raise
     logger.info(
-        "student_participation uid=%s class=%s student=%s first=%s last=%s exempt=%s restored=%s confirmations=%s",
+        "student_participation uid=%s class=%s student=%s first=%s last=%s exempt=%s restored=%s confirmations=%s default_feedback=%s",
         user.uid,
         student.class_id,
         student.id,
@@ -162,6 +163,7 @@ async def update_student_participation(
         result["marked_exempt"],
         result["restored_pending"],
         result["cleared_confirmations"],
+        result["cleared_feedback"],
     )
     return result
 

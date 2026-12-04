@@ -71,6 +71,7 @@ export default function ParticipationModal({ student, assignments, onClose, onSa
         exempt: result.exempt_assignments.length,
         restored: result.restore_assignments.length,
         conflicts: result.conflicts.length,
+        defaultFeedback: result.cleared_feedback,
       });
       return result;
     } catch (error) {
@@ -98,9 +99,11 @@ export default function ParticipationModal({ student, assignments, onClose, onSa
         exempt: result.marked_exempt,
         restored: result.restored_pending,
         confirmations: result.cleared_confirmations,
+        defaultFeedback: result.cleared_feedback,
       });
       message.success(
-        `参与区间已保存：免批转换 ${result.marked_exempt} 份，恢复待批改 ${result.restored_pending} 份`
+        `参与区间已保存：免批转换 ${result.marked_exempt} 份，恢复待批改 ${result.restored_pending} 份` +
+          (result.cleared_feedback ? `，清理未交默认反馈 ${result.cleared_feedback} 份` : "")
       );
       onClose();
       onSaved();
@@ -183,6 +186,7 @@ export default function ParticipationModal({ student, assignments, onClose, onSa
                   <AssignmentRows items={preview.exempt_assignments} />
                   <div className="participation-preview-summary">
                     将转换旧记录 {preview.marked_exempt} 份，清除登记确认 {preview.cleared_confirmations} 份
+                    {preview.cleared_feedback > 0 ? `，清理未交默认反馈 ${preview.cleared_feedback} 份` : ""}
                   </div>
                 </section>
               )}
