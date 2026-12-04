@@ -2,43 +2,64 @@
 
 import json
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 
 from feedback import effective_metadata, feedback_type, unit_progress
 from models import Assignment, Class, Phrase, Question, Student, Submission
 from rating import gpa_for_submission
 
 GRADED_STATUSES = ("已批改", "缺作业")  # 有分数的状态
-PROCESSED_STATUSES = ("已批改", "缺作业", "未交")  # 已处理：唯一未处理状态是「待批改」
+PROCESSED_STATUSES = ("已批改", "缺作业", "未交")  # 免批不属于本批学生
+
+
+def student_participates(
+    student: Student,
+    assignment: Assignment,
+    bounds: tuple[int, int | None] | None = None,
+) -> bool:
+    if assignment.series is not None:
+        return student.assignment_id == assignment.id
+    first, last = bounds or (student.first_lesson_no, student.last_lesson_no)
+    return assignment.lesson_no >= first and (last is None or assignment.lesson_no <= last)
 
 
 def assignment_student_condition(a: Assignment):
     if a.series is not None:
         return Student.assignment_id == a.id
-    return Student.assignment_id.is_(None)
+    return and_(
+        Student.assignment_id.is_(None),
+        Student.first_lesson_no <= a.lesson_no,
+        or_(Student.last_lesson_no.is_(None), Student.last_lesson_no >= a.lesson_no),
+    )
 
 
-async def assignment_status(db, a: Assignment) -> str:
-    """批次状态动态推导（不读 assignments.status 静态字段）：
-    全部学生待批改 = 未开始；存在待批改 = 批改中；零待批改 = 已完成。
-    没有提交记录的学生视为待批改。"""
+async def assignment_roster_stats(db, a: Assignment) -> tuple[int, dict[str, int]]:
+    condition = assignment_student_condition(a)
     total = (
         await db.execute(
-            select(func.count(Student.id)).where(
-                Student.class_id == a.class_id, assignment_student_condition(a)
-            )
+            select(func.count(Student.id)).where(Student.class_id == a.class_id, condition)
         )
     ).scalar_one()
-    if total == 0:
-        return "未开始"
     rows = (
         await db.execute(
             select(Submission.status, func.count(Submission.id))
-            .where(Submission.assignment_id == a.id)
+            .join(Student, Submission.student_id == Student.id)
+            .where(
+                Submission.assignment_id == a.id,
+                Student.class_id == a.class_id,
+                condition,
+            )
             .group_by(Submission.status)
         )
     ).all()
-    by_status = {status: count for status, count in rows}
+    return total, {status: count for status, count in rows}
+
+
+async def assignment_status(db, a: Assignment) -> str:
+    """批次状态只按本批实际参与学生推导；区间外记录一律不计。"""
+    total, by_status = await assignment_roster_stats(db, a)
+    if total == 0:
+        return "未开始"
     pending = by_status.get("待批改", 0) + (total - sum(by_status.values()))
     if pending == 0:
         return "已完成"
@@ -128,7 +149,16 @@ def question_brief(q: Question) -> dict:
 
 
 def student_brief(s: Student) -> dict:
-    return {"id": s.id, "name": s.name, "class_id": s.class_id, "note": s.note, "code": s.code}
+    return {
+        "id": s.id,
+        "name": s.name,
+        "class_id": s.class_id,
+        "note": s.note,
+        "code": s.code,
+        "first_lesson_no": s.first_lesson_no,
+        "last_lesson_no": s.last_lesson_no,
+        "is_transferred": s.last_lesson_no is not None,
+    }
 
 
 def submission_brief(sub: Submission) -> dict:

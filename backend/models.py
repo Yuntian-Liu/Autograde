@@ -53,6 +53,9 @@ class Student(Base):
     class_id: Mapped[int] = mapped_column(ForeignKey("classes.id"))
     assignment_id: Mapped[int | None] = mapped_column(ForeignKey("assignments.id"), nullable=True)
     note: Mapped[str] = mapped_column(Text, default="")
+    # 正式班参与区间；临时学生不使用。last 为空 = 在读，否则表示已转出。
+    first_lesson_no: Mapped[int] = mapped_column(Integer, default=1)
+    last_lesson_no: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
     class_: Mapped[Class] = relationship(back_populates="students")
@@ -137,7 +140,8 @@ class Submission(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     student_id: Mapped[int] = mapped_column(ForeignKey("students.id"))
     assignment_id: Mapped[int] = mapped_column(ForeignKey("assignments.id"))
-    status: Mapped[str] = mapped_column(String(16), default="待批改")  # 待批改/已批改/缺作业/未交
+    # 老师可选前四态；免批仅由参与区间服务写入，不进入普通批改入口。
+    status: Mapped[str] = mapped_column(String(16), default="待批改")  # 待批改/已批改/缺作业/未交/免批
     score: Mapped[float | None] = mapped_column(Float, nullable=True)
     rating: Mapped[str] = mapped_column(String(4), default="")
     rating_override: Mapped[str] = mapped_column(String(4), default="")

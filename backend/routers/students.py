@@ -1,4 +1,4 @@
-"""学生写接口：改名 / 备注（note 仅自己可见）/ 删除；个人统计只读接口。"""
+"""学生写接口：资料 / 参与区间 / 删除；个人统计只读接口。"""
 
 import logging
 
@@ -11,7 +11,7 @@ from access import owned_student
 from auth.dependencies import get_current_user
 from auth.models import User
 from database import get_db
-from enrollment import backfill_historical_absence, preview_historical_absence
+from enrollment import ParticipationConflict, apply_participation, preview_participation
 from models import (
     AbilityReport,
     Assignment,
@@ -25,13 +25,29 @@ from models import (
     TrackingMark,
 )
 from rating import gpa_for_submission
-from serializers import student_brief
+from serializers import student_brief, student_participates
+
 router = APIRouter(prefix="/api/students", tags=["students"])
+logger = logging.getLogger("autograde.business")
 
 
 class StudentPatch(BaseModel):
     name: str | None = None
     note: str | None = None
+
+
+class ParticipationIn(BaseModel):
+    first_lesson_no: int
+    last_lesson_no: int | None = None
+
+
+def _validate_participation(body: ParticipationIn) -> None:
+    if body.first_lesson_no < 1:
+        raise HTTPException(status_code=400, detail="首次参与课次须为正整数")
+    if body.last_lesson_no is not None and body.last_lesson_no < 1:
+        raise HTTPException(status_code=400, detail="最后参与课次须为正整数")
+    if body.last_lesson_no is not None and body.last_lesson_no < body.first_lesson_no:
+        raise HTTPException(status_code=400, detail="最后参与课次不能早于首次参与课次")
 
 
 @router.patch("/{student_id}")
@@ -58,7 +74,6 @@ async def delete_student(
     student_id: int, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)
 ) -> None:
     s = await owned_student(db, student_id, user)
-    # 连同该学生的批改与登记数据一起清理，避免孤儿行（含能力报告存档，隐私政策承诺连带删除）
     await db.execute(delete(TrackingCompletion).where(TrackingCompletion.student_id == student_id))
     await db.execute(delete(TrackingMark).where(TrackingMark.student_id == student_id))
     await db.execute(delete(ErrorRecord).where(ErrorRecord.student_id == student_id))
@@ -73,41 +88,80 @@ async def _owned_formal_student(db: AsyncSession, student_id: int, user: User) -
     student = await owned_student(db, student_id, user)
     class_ = await db.get(Class, student.class_id)
     if class_.is_temp or student.assignment_id is not None:
-        raise HTTPException(status_code=400, detail="临时学生无需处理历史批次")
+        raise HTTPException(status_code=400, detail="临时学生无需设置参与区间")
     return student
 
 
-@router.get("/{student_id}/pre-enrollment-absence")
-async def preview_student_historical_absence(
+@router.post("/{student_id}/participation/preview")
+async def preview_student_participation(
     student_id: int,
+    body: ParticipationIn,
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict:
+    _validate_participation(body)
     student = await _owned_formal_student(db, student_id, user)
-    return await preview_historical_absence(db, student)
-
-
-@router.post("/{student_id}/pre-enrollment-absence")
-async def apply_student_historical_absence(
-    student_id: int,
-    db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
-) -> dict:
-    student = await _owned_formal_student(db, student_id, user)
-    try:
-        result = await backfill_historical_absence(db, student)
-        await db.commit()
-    except Exception:
-        await db.rollback()
-        raise
-    logging.getLogger("autograde.business").info(
-        "student_historical_absence uid=%s class=%s student=%s marked=%s conflicts=%s assignments=%s",
+    result = await preview_participation(
+        db, student, body.first_lesson_no, body.last_lesson_no
+    )
+    logger.info(
+        "student_participation_preview uid=%s class=%s student=%s first=%s last=%s exempt=%s restored=%s conflicts=%s",
         user.uid,
         student.class_id,
         student.id,
-        result["marked"],
-        result["conflict_count"],
-        result["assignment_ids"],
+        body.first_lesson_no,
+        body.last_lesson_no,
+        len(result["exempt_assignments"]),
+        len(result["restore_assignments"]),
+        len(result["conflicts"]),
+    )
+    return result
+
+
+@router.put("/{student_id}/participation")
+async def update_student_participation(
+    student_id: int,
+    body: ParticipationIn,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    _validate_participation(body)
+    student = await _owned_formal_student(db, student_id, user)
+    try:
+        result = await apply_participation(
+            db, student, body.first_lesson_no, body.last_lesson_no
+        )
+        await db.commit()
+    except ParticipationConflict as error:
+        uid, class_id, student_pk = user.uid, student.class_id, student.id
+        await db.rollback()
+        conflicts = error.preview["conflicts"]
+        logger.info(
+            "student_participation_conflict uid=%s class=%s student=%s first=%s last=%s conflicts=%s",
+            uid,
+            class_id,
+            student_pk,
+            body.first_lesson_no,
+            body.last_lesson_no,
+            [{"assignment": item["id"], "reasons": item["reasons"]} for item in conflicts],
+        )
+        raise HTTPException(
+            status_code=409,
+            detail=f"有 {len(conflicts)} 个课次存在真实数据，请检查冲突后调整参与区间",
+        ) from error
+    except Exception:
+        await db.rollback()
+        raise
+    logger.info(
+        "student_participation uid=%s class=%s student=%s first=%s last=%s exempt=%s restored=%s confirmations=%s",
+        user.uid,
+        student.class_id,
+        student.id,
+        result["first_lesson_no"],
+        result["last_lesson_no"],
+        result["marked_exempt"],
+        result["restored_pending"],
+        result["cleared_confirmations"],
     )
     return result
 
@@ -116,20 +170,18 @@ async def apply_student_historical_absence(
 async def student_stats(
     student_id: int, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)
 ) -> dict:
-    """学生详情页数据源：历次提交（时间正序）+ 错题板块聚合。口径：分数只认已批改/缺作业。"""
+    """学生详情只列实际参与记录；免批不进入历史、作业次数与趋势。"""
     s = await owned_student(db, student_id, user)
-
-    # 历次提交（含无提交记录的批次？只列有提交记录的；时间正序按 class_time/lesson_no）
     rows = (
         await db.execute(
             select(Assignment, Submission)
             .join(Submission, Submission.assignment_id == Assignment.id)
-            .where(Submission.student_id == student_id)
+            .where(Submission.student_id == student_id, Submission.status != "免批")
             .order_by(Assignment.lesson_no.asc())
         )
     ).all()
+    rows = [(a, sub) for a, sub in rows if student_participates(s, a)]
 
-    # 该生各批次错题数（一次聚合查询，经 question 归属批次）
     err_counts = dict(
         (
             await db.execute(
@@ -157,7 +209,6 @@ async def student_stats(
         for a, sub in rows
     ]
 
-    # 薄弱板块：错题按板块聚合降序
     weak = (
         await db.execute(
             select(Question.section, func.count(ErrorRecord.id))

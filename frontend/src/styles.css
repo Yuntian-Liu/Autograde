@@ -1141,11 +1141,23 @@ a.qg-name:hover { color: var(--accent); }
 /* 编码列定宽 12rem、操作列定宽 4.5rem：每行是独立 grid 容器，列宽不跨容器共享，只有全定宽（除 1fr 备注列）表头与行才能对齐 */
 .stu-grid { display: grid; grid-template-columns: 12ch 12rem 1fr repeat(3, 4.5rem); gap: var(--s2); align-items: center; }
 .stu-grid .btn { width: 4.5rem; padding-left: 0; padding-right: 0; text-align: center; }
-.import-history-option { margin-top: var(--s3); }
-.history-absence-list { max-height: calc(var(--s8) * 6); overflow-y: auto; border-top: 1px solid var(--line); }
-.history-absence-row { display: flex; align-items: center; gap: var(--s3); padding: var(--s3) 0; border-bottom: 1px solid var(--line); }
-.history-absence-row strong { flex: 1; }
-.history-absence-row span { color: var(--ink-2); font-size: var(--t-caption); text-align: right; }
+.import-participation-field { margin-top: var(--s3); }
+.import-participation-field label { display: block; margin-bottom: var(--s2); font-weight: 500; }
+.participation-status { display: flex; align-items: center; gap: var(--s3); margin-bottom: var(--s4); }
+.participation-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s3); }
+.participation-fields label > span { display: block; margin-bottom: var(--s2); font-weight: 500; }
+.participation-fields .ant-select { width: 100%; }
+.participation-transfer-note { margin-top: var(--s3); color: var(--ink-2); font-size: var(--t-caption); }
+.participation-preview { display: grid; gap: var(--s4); margin-top: var(--s4); }
+.participation-preview-title { margin-bottom: var(--s2); font-weight: 600; }
+.participation-preview-summary { margin-top: var(--s2); color: var(--ink-2); font-size: var(--t-caption); }
+.participation-list { max-height: calc(var(--s8) * 5); overflow-y: auto; border-top: 1px solid var(--line); }
+.participation-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s2) var(--s3); padding: var(--s3) 0; border-bottom: 1px solid var(--line); }
+.participation-row > span { color: var(--ink-2); font-size: var(--t-caption); text-align: right; }
+.participation-row > b { grid-column: 1 / -1; color: var(--danger); font-size: var(--t-caption); font-weight: 500; }
+.student-state-tag { margin-left: var(--s2); vertical-align: middle; }
+.transferred-students > summary { cursor: pointer; font-weight: 600; }
+.transferred-students-list { margin-top: var(--s3); }
 .stu-grid-6 { display: grid; grid-template-columns: auto 12ch 12rem 1fr auto auto auto; gap: var(--s2); align-items: center; }
 .stu-grid .c-name, .stu-grid-6 .c-name {
   font-weight: 500;
@@ -1449,7 +1461,8 @@ mark.search-hit {
 }
 .lb-row:hover { background: var(--bg-soft); }
 .lb-rank { font-family: var(--font-mono); font-size: var(--t-caption); color: var(--ink-2); width: 3ch; text-align: right; flex: none; }
-.lb-rowname { font-weight: 500; width: 96px; flex: none; }
+.lb-rowname { font-weight: 500; width: 150px; flex: none; }
+.lb-rowname .student-state-tag, .lb-name .student-state-tag { display: inline-flex; }
 .lb-bar { flex: 1; height: 6px; background: var(--accent-bg); border-radius: 999px; overflow: hidden; }
 .lb-fill { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
 .lb-rowscore { font-family: var(--font-mono); font-size: var(--t-strong); min-width: 6ch; text-align: right; flex: none; }
@@ -1979,6 +1992,16 @@ mark.search-hit {
   .app-header { padding: 0 var(--s4); }
   .crumbs { display: none; }
   .user-chip .user-name, .user-chip .dev-badge { display: none; }
+  .stu-grid { grid-template-columns: minmax(0, 1fr) repeat(3, 4.5rem); }
+  .stu-grid.head { display: none; }
+  .stu-grid > :nth-child(2), .stu-grid > :nth-child(3) { display: none; }
+  .participation-fields { grid-template-columns: 1fr; }
+  .participation-row { grid-template-columns: 1fr; }
+  .participation-row > span { text-align: left; }
+  .lb-row { flex-wrap: wrap; gap: var(--s2); }
+  .lb-row .lb-rowname { width: auto; }
+  .lb-row .lb-bar { order: 6; flex-basis: 100%; }
+  .lb-row .lb-rowsub { margin-left: auto; }
   .dashboard-shortcut-grid { grid-template-columns: 1fr; gap: var(--s2); }
   .dashboard-shortcut { padding: var(--s3); }
   .temp-batch-row { flex-wrap: wrap; }

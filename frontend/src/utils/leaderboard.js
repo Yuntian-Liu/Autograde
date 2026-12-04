@@ -1,19 +1,19 @@
-// 排行榜排名口径（纯函数，后端只供成绩矩阵，口径全在这里算）：
-// - 进平均分：status ∈ {已批改, 缺作业} 且 score ≠ null
-// - 提交率分子（已交）：status ∈ {已批改, 缺作业}；未交/待批改/无记录都算缺交
-// - 实时排名：范围 = 未开始以外的批次（已开始就算），得分 = 平均分 × 提交率（分母 = 范围批次数）
-// - 历次排名：范围 = 已完成批次的前 upto 个；weighted=true 同实时口径（分母=upto），
-//   weighted=false（纯分数）= 平均分（交几次除几次）
-// - 无有效成绩：平均分 null、得分 0、排最后（按名字稳定排序）
-// - 同分不设并列：比「最后一份计入成绩的批改时间」（先批完优先，ACM 式），再平按名字；名次永远一人
+// 排行榜口径：先选班级批次范围，再与每名学生的参与区间求交集。
+// 实时只排在读学生；历次保留范围内有真实成绩的转出学生。
+// 含提交率时，分母是该生自己的参与课次数，不是全班统一批次数。
 
 const SCORED = new Set(["已批改", "缺作业"]);
 
-// 批次状态推导：pending == total_students → 未开始；pending == 0 → 已完成；之间 → 批改中
 export function batchStatus(b) {
   if (b.total_students === 0 || b.pending === b.total_students) return "未开始";
   if (b.pending === 0) return "已完成";
   return "批改中";
+}
+
+function participates(student, batch) {
+  const first = student.first_lesson_no || 1;
+  const last = student.last_lesson_no;
+  return batch.lesson_no >= first && (last === null || last === undefined || batch.lesson_no <= last);
 }
 
 export function computeLeaderboard(batches, students, { live = true, upto = null, weighted = true, view = "score" } = {}) {
@@ -21,22 +21,24 @@ export function computeLeaderboard(batches, students, { live = true, upto = null
   let useWeighted = weighted;
   if (live) {
     range = batches.filter((b) => batchStatus(b) !== "未开始");
-    useWeighted = true; // 实时永远含提交率，忽略 upto/weighted
+    useWeighted = true;
   } else {
     const done = batches.filter((b) => batchStatus(b) === "已完成");
     range = upto === null || upto === undefined ? done : done.slice(0, upto);
   }
-  const total = range.length;
 
-  const rows = students.map((s) => {
+  const eligible = live ? students.filter((s) => !s.is_transferred) : students;
+  const rows = eligible.map((s) => {
     const cells = s.cells || {};
+    const participatingBatches = range.filter((b) => participates(s, b));
+    const total = participatingBatches.length;
     let sum = 0;
     let gpaSum = 0;
     let scored = 0;
     let gpaCount = 0;
     let submitted = 0;
     let lastGradedAt = null;
-    for (const b of range) {
+    for (const b of participatingBatches) {
       const cell = cells[b.assignment_id];
       if (!cell) continue;
       if (SCORED.has(cell.status)) {
@@ -58,8 +60,22 @@ export function computeLeaderboard(batches, students, { live = true, upto = null
     const avgGpa = gpaCount ? gpaSum / gpaCount : null;
     const score = avg === null ? 0 : useWeighted && total > 0 ? (avg * submitted) / total : avg;
     const gpaScore = avgGpa === null ? 0 : useWeighted && total > 0 ? (avgGpa * submitted) / total : avgGpa;
-    return { student_id: s.student_id, name: s.name, rank: 0, score, avg, avg_gpa: avgGpa, gpa_score: gpaScore, submitted, total, lastGradedAt };
-  });
+    return {
+      student_id: s.student_id,
+      name: s.name,
+      is_transferred: Boolean(s.is_transferred),
+      first_lesson_no: s.first_lesson_no || 1,
+      last_lesson_no: s.last_lesson_no ?? null,
+      rank: 0,
+      score,
+      avg,
+      avg_gpa: avgGpa,
+      gpa_score: gpaScore,
+      submitted,
+      total,
+      lastGradedAt,
+    };
+  }).filter((row) => live || !row.is_transferred || row.avg !== null);
 
   const valueOf = (row) => view === "gpa" ? row.gpa_score : row.score;
   const avgOf = (row) => view === "gpa" ? row.avg_gpa : row.avg;

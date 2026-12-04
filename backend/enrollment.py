@@ -1,22 +1,36 @@
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models import (
     Assignment,
+    Class,
     ErrorRecord,
     FeedbackSnapshot,
     Question,
     Student,
     Submission,
+    TrackingCompletion,
     TrackingItem,
     TrackingMark,
 )
-from serializers import PROCESSED_STATUSES
+from serializers import (
+    GRADED_STATUSES,
+    assignment_status,
+    assignment_student_condition,
+    student_participates,
+)
 
 TZ = ZoneInfo("Asia/Shanghai")
+EXEMPT_STATUS = "免批"
+
+
+class ParticipationConflict(Exception):
+    def __init__(self, preview: dict):
+        super().__init__("参与区间存在真实数据冲突")
+        self.preview = preview
 
 
 def _historical_graded_at(assignment: Assignment) -> datetime:
@@ -36,12 +50,44 @@ def _historical_graded_at(assignment: Assignment) -> datetime:
     return created_at
 
 
-async def _absence_candidates(
+def _assignment_brief(assignment: Assignment) -> dict:
+    return {
+        "id": assignment.id,
+        "unit_label": assignment.unit_label,
+        "lesson_no": assignment.lesson_no,
+        "class_time": assignment.class_time,
+    }
+
+
+async def default_first_lesson_no(db: AsyncSession, class_: Class) -> int:
+    assignments = (
+        await db.execute(
+            select(Assignment)
+            .where(Assignment.class_id == class_.id)
+            .order_by(Assignment.lesson_no, Assignment.id)
+        )
+    ).scalars().all()
+    for assignment in assignments:
+        participant_count = (
+            await db.execute(
+                select(func.count(Student.id)).where(
+                    Student.class_id == class_.id,
+                    Student.last_lesson_no.is_(None),
+                    assignment_student_condition(assignment),
+                )
+            )
+        ).scalar_one()
+        if participant_count and await assignment_status(db, assignment) != "已完成":
+            return assignment.lesson_no
+    return max((assignment.lesson_no for assignment in assignments), default=0) + 1
+
+
+async def preview_participation(
     db: AsyncSession,
     student: Student,
-    excluded_student_ids: set[int] | None = None,
-) -> tuple[list[Assignment], int, dict[int, Submission]]:
-    excluded = excluded_student_ids or {student.id}
+    first_lesson_no: int,
+    last_lesson_no: int | None,
+) -> dict:
     assignments = (
         await db.execute(
             select(Assignment)
@@ -49,48 +95,21 @@ async def _absence_candidates(
             .order_by(Assignment.lesson_no, Assignment.id)
         )
     ).scalars().all()
-    classmates = (
-        await db.execute(
-            select(Student).where(
-                Student.class_id == student.class_id,
-                Student.assignment_id.is_(None),
-            )
-        )
-    ).scalars().all()
-    original_students = [classmate for classmate in classmates if classmate.id not in excluded]
-    if not assignments or not original_students:
-        return [], 0, {}
-
     assignment_ids = [assignment.id for assignment in assignments]
     submissions = (
-        await db.execute(
-            select(Submission).where(Submission.assignment_id.in_(assignment_ids))
-        )
-    ).scalars().all()
-    submission_map = {(sub.student_id, sub.assignment_id): sub for sub in submissions}
-    target_submissions = {
-        assignment_id: submission_map.get((student.id, assignment_id))
-        for assignment_id in assignment_ids
-    }
+        (
+            await db.execute(
+                select(Submission).where(
+                    Submission.student_id == student.id,
+                    Submission.assignment_id.in_(assignment_ids),
+                )
+            )
+        ).scalars().all()
+        if assignment_ids
+        else []
+    )
+    submission_map = {submission.assignment_id: submission for submission in submissions}
 
-    completed = []
-    for assignment in assignments:
-        original_ids = [
-            classmate.id for classmate in original_students
-            if classmate.created_at <= assignment.created_at
-        ]
-        if original_ids and all(
-            (sub := submission_map.get((student_id, assignment.id))) is not None
-            and sub.status in PROCESSED_STATUSES
-            for student_id in original_ids
-        ):
-            target = target_submissions[assignment.id]
-            if target is None or target.status == "待批改":
-                completed.append(assignment)
-
-    if not completed:
-        return [], 0, target_submissions
-    completed_ids = [assignment.id for assignment in completed]
     error_assignment_ids = set(
         (
             await db.execute(
@@ -98,20 +117,24 @@ async def _absence_candidates(
                 .join(ErrorRecord, ErrorRecord.question_id == Question.id)
                 .where(
                     ErrorRecord.student_id == student.id,
-                    Question.assignment_id.in_(completed_ids),
+                    Question.assignment_id.in_(assignment_ids),
                 )
             )
         ).scalars().all()
+        if assignment_ids
+        else []
     )
     snapshot_assignment_ids = set(
         (
             await db.execute(
                 select(FeedbackSnapshot.assignment_id).where(
                     FeedbackSnapshot.student_id == student.id,
-                    FeedbackSnapshot.assignment_id.in_(completed_ids),
+                    FeedbackSnapshot.assignment_id.in_(assignment_ids),
                 )
             )
         ).scalars().all()
+        if assignment_ids
+        else []
     )
     marked_assignment_ids = set(
         (
@@ -120,59 +143,169 @@ async def _absence_candidates(
                 .join(TrackingMark, TrackingMark.item_id == TrackingItem.id)
                 .where(
                     TrackingMark.student_id == student.id,
-                    TrackingItem.assignment_id.in_(completed_ids),
-                    TrackingItem.is_main.is_(True),
+                    TrackingItem.assignment_id.in_(assignment_ids),
                 )
             )
         ).scalars().all()
+        if assignment_ids
+        else []
     )
-    conflicts = error_assignment_ids | snapshot_assignment_ids | marked_assignment_ids
-    return [a for a in completed if a.id not in conflicts], len(conflicts), target_submissions
+    completion_assignment_ids = set(
+        (
+            await db.execute(
+                select(TrackingCompletion.assignment_id).where(
+                    TrackingCompletion.student_id == student.id,
+                    TrackingCompletion.assignment_id.in_(assignment_ids),
+                )
+            )
+        ).scalars().all()
+        if assignment_ids
+        else []
+    )
 
+    exempt = []
+    restore = []
+    conflicts = []
+    marked_exempt = 0
+    restored_pending = 0
+    cleared_confirmations = 0
+    for assignment in assignments:
+        submission = submission_map.get(assignment.id)
+        participates = student_participates(
+            student, assignment, (first_lesson_no, last_lesson_no)
+        )
+        if participates:
+            if submission and submission.status == EXEMPT_STATUS:
+                restore.append({
+                    **_assignment_brief(assignment),
+                    "current_status": submission.status,
+                })
+                restored_pending += 1
+            continue
 
-async def preview_historical_absence(
-    db: AsyncSession,
-    student: Student,
-    excluded_student_ids: set[int] | None = None,
-) -> dict:
-    assignments, conflict_count, _ = await _absence_candidates(db, student, excluded_student_ids)
+        reasons = []
+        if submission and (
+            submission.status in GRADED_STATUSES
+            or submission.score is not None
+            or submission.status not in ("待批改", "未交", EXEMPT_STATUS)
+        ):
+            reasons.append("已有成绩")
+        if assignment.id in error_assignment_ids:
+            reasons.append("已有错题")
+        if assignment.id in snapshot_assignment_ids:
+            reasons.append("已有反馈")
+        if assignment.id in marked_assignment_ids:
+            reasons.append("已有提交登记")
+        item = {
+            **_assignment_brief(assignment),
+            "current_status": submission.status if submission else None,
+        }
+        if reasons:
+            conflicts.append({**item, "reasons": reasons})
+            continue
+
+        converts = submission is not None and submission.status != EXEMPT_STATUS
+        clears_confirmation = assignment.id in completion_assignment_ids
+        exempt.append({
+            **item,
+            "action": "convert" if converts else "derived",
+            "clears_confirmation": clears_confirmation,
+        })
+        if converts:
+            marked_exempt += 1
+        if clears_confirmation:
+            cleared_confirmations += 1
+
     return {
         "student_id": student.id,
-        "assignments": [
-            {
-                "id": assignment.id,
-                "unit_label": assignment.unit_label,
-                "lesson_no": assignment.lesson_no,
-                "class_time": assignment.class_time,
-            }
-            for assignment in assignments
-        ],
-        "conflict_count": conflict_count,
+        "current": {
+            "first_lesson_no": student.first_lesson_no,
+            "last_lesson_no": student.last_lesson_no,
+        },
+        "proposed": {
+            "first_lesson_no": first_lesson_no,
+            "last_lesson_no": last_lesson_no,
+        },
+        "exempt_assignments": exempt,
+        "restore_assignments": restore,
+        "conflicts": conflicts,
+        "marked_exempt": marked_exempt,
+        "restored_pending": restored_pending,
+        "cleared_confirmations": cleared_confirmations,
     }
 
 
-async def backfill_historical_absence(
+async def apply_participation(
     db: AsyncSession,
     student: Student,
-    excluded_student_ids: set[int] | None = None,
+    first_lesson_no: int,
+    last_lesson_no: int | None,
 ) -> dict:
-    assignments, conflict_count, target_submissions = await _absence_candidates(
-        db, student, excluded_student_ids
-    )
-    for assignment in assignments:
-        submission = target_submissions[assignment.id]
-        if submission is None:
-            submission = Submission(student_id=student.id, assignment_id=assignment.id)
-            db.add(submission)
-        submission.status = "未交"
-        submission.score = None
-        submission.rating = ""
-        submission.rating_override = ""
-        submission.preview_wrong = ""
-        submission.graded_at = _historical_graded_at(assignment)
+    preview = await preview_participation(db, student, first_lesson_no, last_lesson_no)
+    if preview["conflicts"]:
+        raise ParticipationConflict(preview)
+
+    assignment_ids = [item["id"] for item in preview["exempt_assignments"]]
+    if assignment_ids:
+        submissions = (
+            await db.execute(
+                select(Submission).where(
+                    Submission.student_id == student.id,
+                    Submission.assignment_id.in_(assignment_ids),
+                )
+            )
+        ).scalars().all()
+        assignments = (
+            await db.execute(select(Assignment).where(Assignment.id.in_(assignment_ids)))
+        ).scalars().all()
+        graded_at_map = {
+            assignment.id: _historical_graded_at(assignment) for assignment in assignments
+        }
+        for submission in submissions:
+            if submission.status == EXEMPT_STATUS:
+                continue
+            submission.status = EXEMPT_STATUS
+            submission.score = None
+            submission.rating = ""
+            submission.rating_override = ""
+            submission.preview_wrong = ""
+            submission.graded_at = graded_at_map[submission.assignment_id]
+        await db.execute(
+            delete(TrackingCompletion).where(
+                TrackingCompletion.student_id == student.id,
+                TrackingCompletion.assignment_id.in_(assignment_ids),
+            )
+        )
+
+    restore_ids = [item["id"] for item in preview["restore_assignments"]]
+    if restore_ids:
+        submissions = (
+            await db.execute(
+                select(Submission).where(
+                    Submission.student_id == student.id,
+                    Submission.assignment_id.in_(restore_ids),
+                    Submission.status == EXEMPT_STATUS,
+                )
+            )
+        ).scalars().all()
+        for submission in submissions:
+            submission.status = "待批改"
+            submission.score = None
+            submission.rating = ""
+            submission.rating_override = ""
+            submission.preview_wrong = ""
+            submission.graded_at = None
+
+    student.first_lesson_no = first_lesson_no
+    student.last_lesson_no = last_lesson_no
     return {
         "student_id": student.id,
-        "marked": len(assignments),
-        "conflict_count": conflict_count,
-        "assignment_ids": [assignment.id for assignment in assignments],
+        "first_lesson_no": first_lesson_no,
+        "last_lesson_no": last_lesson_no,
+        "is_transferred": last_lesson_no is not None,
+        "marked_exempt": preview["marked_exempt"],
+        "restored_pending": preview["restored_pending"],
+        "cleared_confirmations": preview["cleared_confirmations"],
+        "exempt_assignment_ids": assignment_ids,
+        "restore_assignment_ids": restore_ids,
     }

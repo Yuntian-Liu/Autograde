@@ -163,7 +163,10 @@ export default function ClassStats() {
                           to={`/classes/${id}/students/${player.student_id}`}
                         >
                           <span className="lb-medal-emoji">{MEDAL[rank]}</span>
-                          <span className="lb-name">{player.name}</span>
+                          <span className="lb-name">
+                            {player.name}
+                            {player.is_transferred && <span className="tag-pill todo student-state-tag">已转出</span>}
+                          </span>
                           <span className="lb-score" title={`分数视图 ${fmtScore(player.score)}`}>{fmtGpa(scoreOf(player))}</span>
                           <span className="lb-sub">
                             {isGpa ? "平均 GPA" : "均分"} {isGpa ? fmtGpa(avgOf(player)) : fmtScore(avgOf(player))} · 交 {player.submitted}/{player.total}
@@ -185,7 +188,10 @@ export default function ClassStats() {
                   to={`/classes/${id}/students/${r.student_id}`}
                 >
                   <span className="lb-rank">{r.rank}</span>
-                  <span className="lb-rowname">{r.name}</span>
+                  <span className="lb-rowname">
+                    {r.name}
+                    {r.is_transferred && <span className="tag-pill todo student-state-tag">已转出</span>}
+                  </span>
                   <span className="lb-bar">
                     <span
                       className="lb-fill"

@@ -54,6 +54,7 @@ async def _week_metrics(db: AsyncSession, class_ids: list[int], uid: int, start:
             .where(
                 Assignment.class_id.in_(class_ids),
                 Submission.graded_at.is_not(None),
+                Submission.status != "免批",
                 Submission.graded_at >= start_at,
                 Submission.graded_at < end_at,
             )

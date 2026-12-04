@@ -11,7 +11,7 @@ from slug_ids import unique_slug
 from auth.dependencies import get_current_user
 from auth.models import User
 from database import get_db
-from enrollment import backfill_historical_absence
+from enrollment import default_first_lesson_no
 from feedback import (
     SERIES_DEFAULT_LESSON_TYPE,
     sync_unit_label,
@@ -25,9 +25,12 @@ from serializers import (
     GRADED_STATUSES,
     PROCESSED_STATUSES,
     assignment_brief,
+    assignment_roster_stats,
     assignment_status,
+    assignment_student_condition,
     class_brief,
     student_brief,
+    student_participates,
 )
 
 router = APIRouter(prefix="/api/classes", tags=["classes"])
@@ -36,14 +39,14 @@ router = APIRouter(prefix="/api/classes", tags=["classes"])
 class StudentCreate(BaseModel):
     name: str
     note: str = ""
-    backfill_absent: bool = False
+    first_lesson_no: int | None = None
 
 
 class StudentsBatchIn(BaseModel):
     names: list[str]  # 前端负责按行 split，这里收数组
     # 重名处理：默认跳过（防重复粘贴名单）；前端弹窗让用户决定后传 true 照常录入（SID 区分）
     allow_duplicates: bool = False
-    backfill_absent: bool = False
+    first_lesson_no: int | None = None
 
 
 class ClassCreate(BaseModel):
@@ -92,34 +95,45 @@ class AssignmentCreate(BaseModel):
 
 
 async def _class_stats(db: AsyncSession, class_id: int) -> dict:
-    """学生数 / 待批改数 / 上批平均分。"""
+    """当前在读人数、实际参与待办与上批有效成绩。"""
     student_count = (
-        await db.execute(select(func.count(Student.id)).where(Student.class_id == class_id))
-    ).scalar_one()
-
-    pending_count = (
         await db.execute(
-            select(func.count(Submission.id))
-            .join(Assignment, Submission.assignment_id == Assignment.id)
-            .where(Assignment.class_id == class_id, Submission.status == "待批改")
+            select(func.count(Student.id)).where(
+                Student.class_id == class_id, Student.last_lesson_no.is_(None)
+            )
         )
     ).scalar_one()
-
-    # 上批平均分与平均 GPA 共用同一批有效提交；GPA 逐条按保存时等级换算后再平均
-    last_avg = None
-    last_avg_gpa = None
-    assignment_ids = (
+    transferred_count = (
         await db.execute(
-            select(Assignment.id)
+            select(func.count(Student.id)).where(
+                Student.class_id == class_id, Student.last_lesson_no.is_not(None)
+            )
+        )
+    ).scalar_one()
+    assignments = (
+        await db.execute(
+            select(Assignment)
             .where(Assignment.class_id == class_id)
             .order_by(Assignment.lesson_no.desc())
         )
     ).scalars().all()
-    for aid in assignment_ids:
+
+    pending_count = 0
+    last_avg = None
+    last_avg_gpa = None
+    for assignment in assignments:
+        total, by_status = await assignment_roster_stats(db, assignment)
+        pending_count += by_status.get("待批改", 0) + total - sum(by_status.values())
+        if last_avg is not None:
+            continue
         submissions = (
             await db.execute(
-                select(Submission).where(
-                    Submission.assignment_id == aid,
+                select(Submission)
+                .join(Student, Submission.student_id == Student.id)
+                .where(
+                    Submission.assignment_id == assignment.id,
+                    Student.class_id == class_id,
+                    assignment_student_condition(assignment),
                     Submission.status.in_(GRADED_STATUSES),
                     Submission.score.is_not(None),
                 )
@@ -128,10 +142,10 @@ async def _class_stats(db: AsyncSession, class_id: int) -> dict:
         if submissions:
             last_avg = round(sum(float(s.score) for s in submissions) / len(submissions), 2)
             last_avg_gpa = average_gpa(submissions)
-            break
 
     return {
         "student_count": student_count,
+        "transferred_count": transferred_count,
         "pending_count": pending_count,
         "last_avg_score": last_avg,
         "last_avg_gpa": last_avg_gpa,
@@ -182,22 +196,14 @@ async def get_class(
                 select(func.count(Question.id)).where(Question.assignment_id == a.id)
             )
         ).scalar_one()
-        # 已处理 = 已批改/缺作业/未交；无提交记录的学生计入待批改
-        rows = (
-            await db.execute(
-                select(Submission.status, func.count(Submission.id))
-                .where(Submission.assignment_id == a.id)
-                .group_by(Submission.status)
-            )
-        ).all()
-        by_status = {status: count for status, count in rows}
-        unrecorded = len(students) - sum(by_status.values())
+        total_students, by_status = await assignment_roster_stats(db, a)
+        unrecorded = total_students - sum(by_status.values())
         assignment_items.append(
             {
                 **assignment_brief(a),
-                "status": await assignment_status(db, a),  # 动态推导，覆盖静态字段
+                "status": await assignment_status(db, a),
                 "question_count": question_count,
-                "total_students": len(students),
+                "total_students": total_students,
                 "graded_count": sum(by_status.get(s, 0) for s in PROCESSED_STATUSES),
                 "pending_count": by_status.get("待批改", 0) + unrecorded,
             }
@@ -319,10 +325,15 @@ async def _import_students(
     names: list[str],
     allow_duplicates: bool,
     assignment: Assignment | None = None,
-    backfill_absent: bool = False,
+    first_lesson_no: int | None = None,
 ) -> dict:
     assignment_id = assignment.id if assignment is not None else None
     scope = Student.assignment_id == assignment_id if assignment is not None else Student.assignment_id.is_(None)
+    if first_lesson_no is not None and first_lesson_no < 1:
+        raise HTTPException(status_code=400, detail="首次参与课次须为正整数")
+    effective_first = first_lesson_no
+    if assignment is None:
+        effective_first = effective_first or await default_first_lesson_no(db, c)
     existing = set(
         (
             await db.execute(
@@ -333,7 +344,6 @@ async def _import_students(
     added = []
     skipped = []
     seen = set()
-    backfill = {"marked": 0, "conflict_count": 0}
     try:
         for raw in names:
             name = raw.strip()
@@ -347,36 +357,42 @@ async def _import_students(
                 name=name,
                 class_id=c.id,
                 assignment_id=assignment_id,
+                first_lesson_no=effective_first or 1,
                 code=await issue_code(db, "S", c, assignment),
             )
             db.add(s)
             added.append(s)
         await db.flush()
-        if backfill_absent and assignment is None and added:
-            cohort_ids = {s.id for s in added}
-            for s in added:
-                result = await backfill_historical_absence(db, s, cohort_ids)
-                backfill["marked"] += result["marked"]
-                backfill["conflict_count"] += result["conflict_count"]
         await db.commit()
     except Exception:
         await db.rollback()
         raise
+    exempt_count = 0
+    if assignment is None and effective_first:
+        exempt_count = (
+            await db.execute(
+                select(func.count(Assignment.id)).where(
+                    Assignment.class_id == c.id,
+                    Assignment.lesson_no < effective_first,
+                )
+            )
+        ).scalar_one()
     logging.getLogger("autograde.business").info(
-        "students_import uid=%s class=%s assignment=%s added=%s skipped=%s backfill=%s conflicts=%s",
+        "students_import uid=%s class=%s assignment=%s added=%s skipped=%s first=%s exempt=%s",
         c.owner_uid,
         c.id,
         assignment_id,
         len(added),
         len(skipped),
-        backfill["marked"],
-        backfill["conflict_count"],
+        effective_first,
+        exempt_count,
     )
     return {
         "added": len(added),
         "skipped": skipped,
         "students": [student_brief(s) for s in added],
-        "backfill": backfill,
+        "first_lesson_no": effective_first,
+        "exempt_count": exempt_count,
     }
 
 
@@ -387,13 +403,13 @@ async def import_students(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict:
-    """名单一键导入：逐行 trim、去空；allow_duplicates=false 时输入内去重、与现有学生重名跳过，
-    true 时重名照常录入（SID 区分，由前端弹窗让用户决定后传入）。
-    编码在同一事务内连续取号——整批导入的学生码连号。"""
+    """正式名单导入：重名规则不变，以首次参与课次隔离转入前历史。"""
     c = await owned_class(db, class_id, user)
     if c.is_temp:
         raise HTTPException(status_code=400, detail="临时学生请按批次导入")
-    return await _import_students(db, c, body.names, body.allow_duplicates, backfill_absent=body.backfill_absent)
+    return await _import_students(
+        db, c, body.names, body.allow_duplicates, first_lesson_no=body.first_lesson_no
+    )
 
 
 @router.post("/{class_id}/students", status_code=201)
@@ -409,27 +425,31 @@ async def create_student(
     name = body.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="学生姓名不能为空")
-    s = Student(name=name, class_id=class_id, note=body.note, code=await issue_code(db, "S", c))
+    if body.first_lesson_no is not None and body.first_lesson_no < 1:
+        raise HTTPException(status_code=400, detail="首次参与课次须为正整数")
+    first = body.first_lesson_no or await default_first_lesson_no(db, c)
+    s = Student(
+        name=name,
+        class_id=class_id,
+        note=body.note,
+        first_lesson_no=first,
+        code=await issue_code(db, "S", c),
+    )
     db.add(s)
-    backfill = {"marked": 0, "conflict_count": 0}
     try:
         await db.flush()
-        if body.backfill_absent:
-            result = await backfill_historical_absence(db, s)
-            backfill = {"marked": result["marked"], "conflict_count": result["conflict_count"]}
         await db.commit()
     except Exception:
         await db.rollback()
         raise
     logging.getLogger("autograde.business").info(
-        "student_create uid=%s class=%s student=%s backfill=%s conflicts=%s",
+        "student_create uid=%s class=%s student=%s first=%s",
         user.uid,
         c.id,
         s.id,
-        backfill["marked"],
-        backfill["conflict_count"],
+        first,
     )
-    return {**student_brief(s), "backfill": backfill}
+    return student_brief(s)
 
 
 @router.post("/{class_id}/assignments", status_code=201)
@@ -524,7 +544,6 @@ async def class_leaderboard(
         )
     ).all()
     cells: dict[int, dict[int, dict]] = {}
-    graded_per_assignment: dict[int, int] = {}
     for sid, aid, status, score, rating, override, created in sub_rows:
         cells.setdefault(sid, {})[aid] = {
             "status": status,
@@ -533,23 +552,37 @@ async def class_leaderboard(
             "gpa": gpa_for_rating(override or rating) if score is not None else None,
             "graded_at": created.isoformat() if created else None,
         }
-        if status in PROCESSED_STATUSES:
-            graded_per_assignment[aid] = graded_per_assignment.get(aid, 0) + 1
 
-    total_students = len(students)
+    batches = []
+    for assignment in assignments:
+        participants = [s for s in students if student_participates(s, assignment)]
+        processed = sum(
+            (cells.get(s.id, {}).get(assignment.id, {}).get("status") in PROCESSED_STATUSES)
+            for s in participants
+        )
+        batches.append({
+            "assignment_id": assignment.id,
+            "unit_label": assignment.unit_label,
+            "lesson_no": assignment.lesson_no,
+            "pending": len(participants) - processed,
+            "total_students": len(participants),
+        })
     return {
-        "batches": [
-            {
-                "assignment_id": a.id,
-                "unit_label": a.unit_label,
-                "lesson_no": a.lesson_no,
-                "pending": total_students - graded_per_assignment.get(a.id, 0),
-                "total_students": total_students,
-            }
-            for a in assignments
-        ],
+        "batches": batches,
         "students": [
-            {"student_id": s.id, "name": s.name, "cells": cells.get(s.id, {})} for s in students
+            {
+                "student_id": s.id,
+                "name": s.name,
+                "first_lesson_no": s.first_lesson_no,
+                "last_lesson_no": s.last_lesson_no,
+                "is_transferred": s.last_lesson_no is not None,
+                "cells": {
+                    aid: cell
+                    for aid, cell in cells.get(s.id, {}).items()
+                    if student_participates(s, next(a for a in assignments if a.id == aid))
+                },
+            }
+            for s in students
         ],
     }
 
@@ -563,10 +596,6 @@ async def class_stats(
     if c.is_temp:
         raise HTTPException(status_code=400, detail="临时批改工作区不支持班级统计")
 
-    total_students = (
-        await db.execute(select(func.count(Student.id)).where(Student.class_id == class_id))
-    ).scalar_one()
-
     assignments = (
         await db.execute(
             select(Assignment)
@@ -575,62 +604,34 @@ async def class_stats(
         )
     ).scalars().all()
 
-    # 各批次各状态计数 + 有分数提交的平均分（各一次聚合查询）
-    status_rows = (
-        await db.execute(
-            select(Submission.assignment_id, Submission.status, func.count(Submission.id))
-            .join(Assignment, Submission.assignment_id == Assignment.id)
-            .where(Assignment.class_id == class_id)
-            .group_by(Submission.assignment_id, Submission.status)
-        )
-    ).all()
-    status_by_assignment: dict[int, dict[str, int]] = {}
-    for aid, status, n in status_rows:
-        status_by_assignment.setdefault(aid, {})[status] = n
-
-    avg_rows = (
-        await db.execute(
-            select(Submission.assignment_id, func.avg(Submission.score))
-            .join(Assignment, Submission.assignment_id == Assignment.id)
-            .where(
-                Assignment.class_id == class_id,
-                Submission.status.in_(GRADED_STATUSES),
-                Submission.score.is_not(None),
-            )
-            .group_by(Submission.assignment_id)
-        )
-    ).all()
-    avg_by_assignment = {aid: round(float(v), 2) for aid, v in avg_rows}
-    gpa_submissions = (
-        await db.execute(
-            select(Submission)
-            .join(Assignment, Submission.assignment_id == Assignment.id)
-            .where(
-                Assignment.class_id == class_id,
-                Submission.status.in_(GRADED_STATUSES),
-                Submission.score.is_not(None),
-            )
-        )
-    ).scalars().all()
-    gpa_by_assignment: dict[int, list] = {}
-    for submission in gpa_submissions:
-        gpa_by_assignment.setdefault(submission.assignment_id, []).append(submission)
-
     items = []
     for a in assignments:
-        by_status = status_by_assignment.get(a.id, {})
-        submitted = sum(by_status.get(s, 0) for s in GRADED_STATUSES)  # 已交（含缺作业）
+        total_students, by_status = await assignment_roster_stats(db, a)
+        graded_submissions = (
+            await db.execute(
+                select(Submission)
+                .join(Student, Submission.student_id == Student.id)
+                .where(
+                    Submission.assignment_id == a.id,
+                    Student.class_id == class_id,
+                    assignment_student_condition(a),
+                    Submission.status.in_(GRADED_STATUSES),
+                    Submission.score.is_not(None),
+                )
+            )
+        ).scalars().all()
+        scores = [float(submission.score) for submission in graded_submissions]
         items.append(
             {
                 "assignment_id": a.id,
                 "unit_label": a.unit_label,
                 "lesson_no": a.lesson_no,
                 "class_time": a.class_time,
-                "avg_score": avg_by_assignment.get(a.id),
-                "avg_gpa": average_gpa(gpa_by_assignment.get(a.id, [])),
-                "submitted": submitted,
+                "avg_score": round(sum(scores) / len(scores), 2) if scores else None,
+                "avg_gpa": average_gpa(graded_submissions),
+                "submitted": sum(by_status.get(s, 0) for s in GRADED_STATUSES),
                 "absent": by_status.get("未交", 0),
-                "pending": by_status.get("待批改", 0) + (total_students - sum(by_status.values())),
+                "pending": by_status.get("待批改", 0) + total_students - sum(by_status.values()),
                 "total_students": total_students,
             }
         )

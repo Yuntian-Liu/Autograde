@@ -42,12 +42,14 @@ from serializers import (
     GRADED_STATUSES,
     PROCESSED_STATUSES,
     assignment_brief,
+    assignment_roster_stats,
     assignment_status,
     assignment_student_condition,
     class_brief,
     parse_options,
     question_brief,
     student_brief,
+    student_participates,
     submission_brief,
 )
 
@@ -61,25 +63,11 @@ QUESTION_MODES = ("verbatim", "ai_expand", "manual")
 
 
 async def _assignment_progress(db: AsyncSession, a: Assignment) -> dict:
-    """批改进度：已处理 = 已批改/缺作业/未交；无提交记录的学生计入待批改。"""
+    """进度只统计本批参与学生；免批和无参与关系均不产生待办。"""
     question_count = (
         await db.execute(select(func.count(Question.id)).where(Question.assignment_id == a.id))
     ).scalar_one()
-    total_students = (
-        await db.execute(
-            select(func.count(Student.id)).where(
-                Student.class_id == a.class_id, assignment_student_condition(a)
-            )
-        )
-    ).scalar_one()
-    rows = (
-        await db.execute(
-            select(Submission.status, func.count(Submission.id))
-            .where(Submission.assignment_id == a.id)
-            .group_by(Submission.status)
-        )
-    ).all()
-    by_status = {status: count for status, count in rows}
+    total_students, by_status = await assignment_roster_stats(db, a)
     unrecorded = total_students - sum(by_status.values())
     return {
         "question_count": question_count,
@@ -828,6 +816,8 @@ async def _save_grading(
     expected_assignment_id = a.id if a.series is not None else None
     if s.assignment_id != expected_assignment_id:
         raise HTTPException(status_code=400, detail="学生不属于该批次")
+    if not student_participates(s, a):
+        raise HTTPException(status_code=400, detail="该学生无需参与本批次")
     if body.status not in SUBMISSION_STATUSES:
         raise HTTPException(status_code=400, detail="未知提交状态")
 

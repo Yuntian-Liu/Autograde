@@ -1,6 +1,16 @@
 import { useEffect, useState } from "react";
-import { App as AntApp, Checkbox, Input, Modal } from "antd";
+import { App as AntApp, Input, Modal, Select } from "antd";
 import { clientLog } from "../utils/clientLog";
+
+function defaultFirstLesson(assignments, students) {
+  const sorted = [...assignments].sort((a, b) => a.lesson_no - b.lesson_no || a.id - b.id);
+  const current = sorted.find((a) => a.status !== "已完成" && students.some((s) =>
+    !s.is_transferred
+    && a.lesson_no >= (s.first_lesson_no || 1)
+    && (!s.last_lesson_no || a.lesson_no <= s.last_lesson_no)
+  ));
+  return current?.lesson_no ?? Math.max(0, ...sorted.map((a) => a.lesson_no)) + 1;
+}
 
 export default function StudentImportModal({
   open,
@@ -10,17 +20,18 @@ export default function StudentImportModal({
   onImported,
   title = "导入名单",
   existingLabel = "班内已有",
-  offerHistoricalAbsence = false,
+  assignments = null,
 }) {
   const { message } = AntApp.useApp();
   const [importText, setImportText] = useState("");
   const [importing, setImporting] = useState(false);
   const [dupOpen, setDupOpen] = useState(null);
-  const [backfillAbsent, setBackfillAbsent] = useState(true);
+  const [firstLessonNo, setFirstLessonNo] = useState(1);
+  const formal = Array.isArray(assignments);
 
   useEffect(() => {
-    if (open) setBackfillAbsent(true);
-  }, [open]);
+    if (open && formal) setFirstLessonNo(defaultFirstLesson(assignments, students));
+  }, [open, formal, assignments, students]);
 
   function parseNames() {
     return importText
@@ -33,29 +44,31 @@ export default function StudentImportModal({
     setImporting(true);
     try {
       const res = await onImport(parseNames(), allowDup, {
-        backfill_absent: offerHistoricalAbsence && backfillAbsent,
+        ...(formal ? { first_lesson_no: Number(firstLessonNo) } : {}),
       });
-      if (offerHistoricalAbsence) {
-        clientLog.operation("students_import_backfill", "success", {
+      if (formal) {
+        clientLog.operation("students_import_participation", "success", {
           added: res.added,
-          enabled: backfillAbsent,
-          marked: res.backfill?.marked || 0,
-          conflicts: res.backfill?.conflict_count || 0,
+          first: res.first_lesson_no,
+          exempt: res.exempt_count || 0,
         });
       }
       message.success(
         `成功导入 ${res.added} 人` +
           (res.skipped.length ? `，跳过重复 ${res.skipped.length} 人（${res.skipped.join("、")}）` : "") +
-          (res.backfill?.marked ? `，历史批次标为未交 ${res.backfill.marked} 份` : "") +
-          (res.backfill?.conflict_count ? `，跳过冲突 ${res.backfill.conflict_count} 份` : "")
+          (formal && res.added ? `，从第 ${res.first_lesson_no} 次课开始参与` : "") +
+          (formal && res.added && res.exempt_count ? `，转入前 ${res.exempt_count} 个课次免批` : "")
       );
       setDupOpen(null);
       setImportText("");
       onClose();
       onImported?.(res);
     } catch (e) {
-      if (offerHistoricalAbsence) {
-        clientLog.operation("students_import_backfill", "error", { enabled: backfillAbsent, error: e.message });
+      if (formal) {
+        clientLog.operation("students_import_participation", "error", {
+          first: firstLessonNo,
+          error: e.message,
+        });
       }
       message.error(e.message);
     } finally {
@@ -81,6 +94,20 @@ export default function StudentImportModal({
     setDupOpen(dups);
   }
 
+  const sortedAssignments = formal
+    ? [...assignments].sort((a, b) => a.lesson_no - b.lesson_no || a.id - b.id)
+    : [];
+  const nextLessonNo = Math.max(0, ...sortedAssignments.map((a) => a.lesson_no)) + 1;
+  const lessonOptions = [
+    ...sortedAssignments.map((a) => ({
+      value: a.lesson_no,
+      label: `第 ${a.lesson_no} 次课 · ${a.unit_label}`,
+    })),
+    ...(!sortedAssignments.some((a) => a.lesson_no === nextLessonNo)
+      ? [{ value: nextLessonNo, label: `第 ${nextLessonNo} 次课（下一批，尚未创建）` }]
+      : []),
+  ];
+
   return (
     <>
       <Modal
@@ -101,14 +128,17 @@ export default function StudentImportModal({
           rows={10}
           placeholder={"一行一个名字\nAmy\nBob"}
         />
-        {offerHistoricalAbsence && (
-          <Checkbox
-            className="import-history-option"
-            checked={backfillAbsent}
-            onChange={(event) => setBackfillAbsent(event.target.checked)}
-          >
-            将转入前已完成批次标为未交
-          </Checkbox>
+        {formal && (
+          <div className="import-participation-field">
+            <label htmlFor="import-first-lesson">首次参与课次</label>
+            <Select
+              id="import-first-lesson"
+              value={firstLessonNo}
+              onChange={setFirstLessonNo}
+              options={lessonOptions}
+              style={{ width: "100%" }}
+            />
+          </div>
         )}
       </Modal>
       <Modal

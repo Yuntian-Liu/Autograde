@@ -132,7 +132,7 @@ export default function Dashboard() {
                   <span>{seriesLabel(c.series)}</span>
                 </div>
                 <div className="class-meta">
-                  {classMeta(c)} · {c.student_count} 名学生
+                  {classMeta(c)} · {c.student_count} 名在读
                 </div>
               </span>
               <span className="class-nums">

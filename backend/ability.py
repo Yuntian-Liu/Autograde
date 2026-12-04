@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models import Assignment, ErrorRecord, FeedbackSnapshot, Question, Student, Submission
+from serializers import student_participates
 
 MAX_CHARS = 40_000
 GRADED = ("已批改", "缺作业")
@@ -39,11 +40,15 @@ async def build_evidence(
         await db.execute(
             select(Assignment, Submission)
             .join(Submission, Submission.assignment_id == Assignment.id)
-            .where(Submission.student_id == student.id)
+            .where(Submission.student_id == student.id, Submission.status != "免批")
             .order_by(Assignment.lesson_no.asc())
         )
     ).all()
-    rows = [(a, s) for a, s in rows if _in_range(a.class_time, range_start, range_end)]
+    rows = [
+        (a, s)
+        for a, s in rows
+        if student_participates(student, a) and _in_range(a.class_time, range_start, range_end)
+    ]
     if not rows:
         return {"evidence_text": "", "assignment_count": 0, "stats": {}}
 

@@ -8,9 +8,9 @@ import AssignmentForm from "../components/AssignmentForm";
 import ClassForm from "../components/ClassForm";
 import CodeChip from "../components/CodeChip";
 import PageSkeleton from "../components/PageSkeleton";
+import ParticipationModal from "../components/ParticipationModal";
 import StudentImportModal from "../components/StudentImportModal";
 import { classMeta, seriesLabel } from "../meta";
-import { clientLog } from "../utils/clientLog";
 
 function batchStatus(a) {
   if (a.status === "已完成") return <span className="status-done">已完成</span>;
@@ -28,10 +28,7 @@ export default function ClassDetail() {
   const [importOpen, setImportOpen] = useState(false);
   const [noteStudent, setNoteStudent] = useState(null); // 备注编辑目标
   const [noteText, setNoteText] = useState("");
-  const [historyStudent, setHistoryStudent] = useState(null);
-  const [historyPreview, setHistoryPreview] = useState(null);
-  const [historyLoading, setHistoryLoading] = useState(false);
-  const [historyApplying, setHistoryApplying] = useState(false);
+  const [participationStudent, setParticipationStudent] = useState(null);
   const [deleteStep, setDeleteStep] = useState(0); // 删除班级双重确认：0=关 1=警示 2=输名确认
   const [deleteNameInput, setDeleteNameInput] = useState("");
   const [deleting, setDeleting] = useState(false);
@@ -53,52 +50,6 @@ export default function ClassDetail() {
       reload();
     } catch (e) {
       message.error(e.message);
-    }
-  }
-
-  async function openHistory(student) {
-    setHistoryStudent(student);
-    setHistoryPreview(null);
-    setHistoryLoading(true);
-    try {
-      const preview = await apiGet(`/students/${student.id}/pre-enrollment-absence`);
-      setHistoryPreview(preview);
-    } catch (e) {
-      message.error(e.message);
-      setHistoryStudent(null);
-    } finally {
-      setHistoryLoading(false);
-    }
-  }
-
-  function closeHistory() {
-    if (historyApplying) return;
-    setHistoryStudent(null);
-    setHistoryPreview(null);
-  }
-
-  async function applyHistory() {
-    if (!historyStudent || historyApplying) return;
-    setHistoryApplying(true);
-    try {
-      const result = await apiPost(`/students/${historyStudent.id}/pre-enrollment-absence`);
-      clientLog.operation("student_historical_absence", "success", {
-        student: historyStudent.id,
-        marked: result.marked,
-        conflicts: result.conflict_count,
-      });
-      message.success(`已将 ${result.marked} 份历史批次标为未交`);
-      setHistoryStudent(null);
-      setHistoryPreview(null);
-      reload();
-    } catch (e) {
-      clientLog.operation("student_historical_absence", "error", {
-        student: historyStudent.id,
-        error: e.message,
-      });
-      message.error(e.message);
-    } finally {
-      setHistoryApplying(false);
     }
   }
 
@@ -142,6 +93,39 @@ export default function ClassDetail() {
     );
 
   const nextLessonNo = Math.max(0, ...data.assignments.map((a) => a.lesson_no)) + 1;
+  const activeStudents = data.students.filter((s) => !s.is_transferred);
+  const transferredStudents = data.students.filter((s) => s.is_transferred);
+
+  function renderStudent(s) {
+    return (
+      <div className="row stu-grid" key={s.id}>
+        <Link className="row-link c-name" title={s.name} to={`/classes/${id}/students/${s.id}`}>
+          {s.name}
+          {s.is_transferred && <span className="tag-pill todo student-state-tag">已转出</span>}
+        </Link>
+        <CodeChip code={s.code} />
+        <span className="c-note" title={s.note || undefined}>{s.note}</span>
+        <button className="btn" onClick={() => setParticipationStudent(s)}>参与</button>
+        <button
+          className="btn"
+          onClick={() => {
+            setNoteStudent(s);
+            setNoteText(s.note || "");
+          }}
+        >
+          备注
+        </button>
+        <Popconfirm
+          title={`删除学生「${s.name}」？其批改记录将一并清除`}
+          okText="删除"
+          cancelText="取消"
+          onConfirm={() => removeStudent(s.id)}
+        >
+          <button className="btn">删除</button>
+        </Popconfirm>
+      </div>
+    );
+  }
 
   return (
     <div className="page-enter">
@@ -157,7 +141,8 @@ export default function ClassDetail() {
         </Link>
         <h1 style={{ marginTop: "var(--s3)" }}>{data.name}</h1>
         <div className="page-meta">
-          {seriesLabel(data.series)} · {classMeta(data)} · {data.student_count} 名学生
+          {seriesLabel(data.series)} · {classMeta(data)} · {data.student_count} 名在读
+          {data.transferred_count > 0 ? ` · ${data.transferred_count} 名已转出` : ""}
         </div>
         <div className="btn-row" style={{ marginTop: "var(--s3)" }}>
           <Link className="btn" to={`/classes/${id}/stats`}>
@@ -204,12 +189,10 @@ export default function ClassDetail() {
 
         <section className="block">
           <div className="sec-title sec-title-row">
-            学生
-            <button className="btn" onClick={() => setImportOpen(true)}>
-              导入名单
-            </button>
+            在读学生
+            <button className="btn" onClick={() => setImportOpen(true)}>导入名单</button>
           </div>
-          {data.students.length > 0 && (
+          {activeStudents.length > 0 && (
             <div className="row stu-grid head">
               <span />
               <span>编码</span>
@@ -219,39 +202,18 @@ export default function ClassDetail() {
               <span />
             </div>
           )}
-          {data.students.map((s) => (
-            <div className="row stu-grid" key={s.id}>
-              <Link className="row-link c-name" title={s.name} to={`/classes/${id}/students/${s.id}`}>
-                {s.name}
-              </Link>
-              <CodeChip code={s.code} />
-              <span className="c-note" title={s.note || undefined}>
-                {s.note}
-              </span>
-              <button className="btn" onClick={() => openHistory(s)}>
-                历史
-              </button>
-              <button
-                className="btn"
-                onClick={() => {
-                  setNoteStudent(s);
-                  setNoteText(s.note || "");
-                }}
-              >
-                备注
-              </button>
-              <Popconfirm
-                title={`删除学生「${s.name}」？其批改记录将一并清除`}
-                okText="删除"
-                cancelText="取消"
-                onConfirm={() => removeStudent(s.id)}
-              >
-                <button className="btn">删除</button>
-              </Popconfirm>
-            </div>
-          ))}
-          {data.students.length === 0 && <div className="row">暂无学生</div>}
+          {activeStudents.map(renderStudent)}
+          {activeStudents.length === 0 && <div className="row">暂无在读学生</div>}
         </section>
+
+        {transferredStudents.length > 0 && (
+          <details className="block transferred-students">
+            <summary>已转出学生（{transferredStudents.length}）</summary>
+            <div className="transferred-students-list">
+              {transferredStudents.map(renderStudent)}
+            </div>
+          </details>
+        )}
       </div>
 
       <AssignmentForm
@@ -270,7 +232,7 @@ export default function ClassDetail() {
         open={importOpen}
         onClose={() => setImportOpen(false)}
         students={data.students}
-        offerHistoricalAbsence
+        assignments={data.assignments}
         onImport={(names, allowDuplicates, options) =>
           apiPost(`/classes/${id}/students/batch`, {
             names,
@@ -280,40 +242,12 @@ export default function ClassDetail() {
         }
         onImported={reload}
       />
-      <Modal
-        centered
-        open={historyStudent !== null}
-        onCancel={closeHistory}
-        onOk={applyHistory}
-        confirmLoading={historyApplying}
-        title={historyStudent ? `${historyStudent.name} · 转入前历史批次` : "转入前历史批次"}
-        okText="标为未交"
-        cancelText="取消"
-        okButtonProps={{ disabled: historyLoading || !historyPreview?.assignments.length }}
-        width={520}
-        destroyOnHidden
-      >
-        {historyLoading ? (
-          <div className="row">正在检查历史批次…</div>
-        ) : historyPreview?.assignments.length ? (
-          <>
-            <p>仅处理该生在以下原班已完成批次中的空记录或待批改记录，不影响其他学生。</p>
-            <div className="history-absence-list">
-              {historyPreview.assignments.map((assignment) => (
-                <div className="history-absence-row" key={assignment.id}>
-                  <strong>{assignment.unit_label}</strong>
-                  <span>第 {assignment.lesson_no} 次课{assignment.class_time ? ` · ${assignment.class_time}` : ""}</span>
-                </div>
-              ))}
-            </div>
-            {historyPreview.conflict_count > 0 && (
-              <p className="tone-bad">另有 {historyPreview.conflict_count} 份记录存在已有数据或手动登记，已跳过。</p>
-            )}
-          </>
-        ) : (
-          <div className="row">没有需要处理的历史批次</div>
-        )}
-      </Modal>
+      <ParticipationModal
+        student={participationStudent}
+        assignments={data.assignments}
+        onClose={() => setParticipationStudent(null)}
+        onSaved={reload}
+      />
       <Modal
         centered
         open={noteStudent !== null}

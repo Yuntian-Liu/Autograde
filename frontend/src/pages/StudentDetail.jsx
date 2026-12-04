@@ -141,9 +141,16 @@ export default function StudentDetail() {
         {/* 学生信息头 */}
         <div className="stu-panel sd-head">
           <div className="stu-info">
-            <h1>{s.name}</h1>
-            <div className="stu-meta" style={{ display: "flex", gap: "var(--s2)", alignItems: "center" }}>
+            <h1>
+              {s.name}
+              {s.is_transferred && <span className="tag-pill todo student-state-tag">已转出</span>}
+            </h1>
+            <div className="stu-meta" style={{ display: "flex", gap: "var(--s2)", alignItems: "center", flexWrap: "wrap" }}>
               <CodeChip code={s.code} />
+              <span>
+                第 {s.first_lesson_no} 次课起参与
+                {s.last_lesson_no ? ` · 最后参与第 ${s.last_lesson_no} 次课` : ""}
+              </span>
               {s.note && <span>{s.note}</span>}
             </div>
             <div className="stu-stats">

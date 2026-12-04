@@ -12,7 +12,7 @@ from auth.dependencies import get_current_user
 from auth.models import User
 from database import get_db
 from models import Student, Submission, TrackingCompletion, TrackingItem, TrackingMark, utcnow
-from serializers import GRADED_STATUSES, assignment_student_condition
+from serializers import GRADED_STATUSES, assignment_student_condition, student_participates
 from tracking import MAIN_TRACKING_NAME
 
 router = APIRouter(prefix="/api/assignments", tags=["tracking"])
@@ -124,8 +124,9 @@ async def confirm_tracking(
         student is None
         or student.class_id != a.class_id
         or student.assignment_id != expected_assignment_id
+        or not student_participates(student, a)
     ):
-        raise HTTPException(status_code=400, detail="学生不属于该批次")
+        raise HTTPException(status_code=400, detail="学生不属于或无需参与该批次")
     custom_count = (
         await db.execute(
             select(TrackingItem.id).where(
@@ -183,8 +184,9 @@ async def save_tracking_mark(
         student is None
         or student.class_id != a.class_id
         or student.assignment_id != expected_assignment_id
+        or not student_participates(student, a)
     ):
-        raise HTTPException(status_code=400, detail="学生不属于该批次")
+        raise HTTPException(status_code=400, detail="学生不属于或无需参与该批次")
     item = await db.get(TrackingItem, item_id)
     if item is None or item.assignment_id != a.id:
         raise HTTPException(status_code=400, detail="提交项目不属于本批次")

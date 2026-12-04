@@ -48,9 +48,9 @@ from models import (
     WeeklyReport,
 )
 
-APP_VERSION = "0.28.0"
+APP_VERSION = "0.29.0"
 # 与 frontend/src/legal/changelog.js 的 AGREEMENT_VERSION 保持同步（核对用户看到的协议是否最新）
-AGREEMENT_VERSION = "2026-11-15"
+AGREEMENT_VERSION = "2026-12-04"
 _STARTED_AT = datetime.now(timezone.utc)
 
 MAX_LOG_ENTRIES = 500
@@ -341,6 +341,38 @@ async def build_diagnostics(db: AsyncSession, user: User) -> dict:
             "db_size_mb": round(db_size / 1024 / 1024, 3),
             "classes": await count_classes(),
             "students": await count_owned(Student, Student.class_id),
+            "students_late_start": (
+                await db.execute(
+                    select(func.count(Student.id))
+                    .join(Class, Student.class_id == Class.id)
+                    .where(
+                        Class.owner_uid == user.uid,
+                        Class.is_temp.is_(False),
+                        Student.first_lesson_no > 1,
+                    )
+                )
+            ).scalar_one(),
+            "students_transferred": (
+                await db.execute(
+                    select(func.count(Student.id))
+                    .join(Class, Student.class_id == Class.id)
+                    .where(Class.owner_uid == user.uid, Student.last_lesson_no.is_not(None))
+                )
+            ).scalar_one(),
+            "participation_boundary_anomalies": (
+                await db.execute(
+                    select(func.count(Student.id))
+                    .join(Class, Student.class_id == Class.id)
+                    .where(
+                        Class.owner_uid == user.uid,
+                        (Student.first_lesson_no < 1)
+                        | and_(
+                            Student.last_lesson_no.is_not(None),
+                            Student.last_lesson_no < Student.first_lesson_no,
+                        ),
+                    )
+                )
+            ).scalar_one(),
             "assignments": await count_owned(Assignment, Assignment.class_id),
             # 临时批改健康（V0.18.0）：临时名单只允许「同班 + 本批 + 临时批」；
             # 异常应恒为 0——非 0 即跨批串数据、孤儿 assignment_id 或误挂正式批
@@ -589,6 +621,75 @@ async def build_diagnostics(db: AsyncSession, user: User) -> dict:
                 )
             ).scalar_one(),
             "submissions_by_status": submissions_by_status,
+            "exempt_submissions": submissions_by_status.get("免批", 0),
+            "participation_exempt_inside": (
+                await db.execute(
+                    select(func.count(Submission.id))
+                    .join(Student, Submission.student_id == Student.id)
+                    .join(Assignment, Submission.assignment_id == Assignment.id)
+                    .join(Class, Student.class_id == Class.id)
+                    .where(
+                        Class.owner_uid == user.uid,
+                        Submission.status == "免批",
+                        Assignment.lesson_no >= Student.first_lesson_no,
+                        Student.last_lesson_no.is_(None)
+                        | and_(
+                            Student.last_lesson_no.is_not(None),
+                            Assignment.lesson_no <= Student.last_lesson_no,
+                        ),
+                    )
+                )
+            ).scalar_one(),
+            "participation_real_data_outside": (
+                await db.execute(
+                    select(func.count(Submission.id))
+                    .join(Student, Submission.student_id == Student.id)
+                    .join(Assignment, Submission.assignment_id == Assignment.id)
+                    .join(Class, Student.class_id == Class.id)
+                    .where(
+                        Class.owner_uid == user.uid,
+                        Submission.status.in_(("已批改", "缺作业")),
+                        (Assignment.lesson_no < Student.first_lesson_no)
+                        | and_(
+                            Student.last_lesson_no.is_not(None),
+                            Assignment.lesson_no > Student.last_lesson_no,
+                        ),
+                    )
+                )
+            ).scalar_one()
+            + (
+                await db.execute(
+                    select(func.count(ErrorRecord.id))
+                    .join(Student, ErrorRecord.student_id == Student.id)
+                    .join(Question, ErrorRecord.question_id == Question.id)
+                    .join(Assignment, Question.assignment_id == Assignment.id)
+                    .join(Class, Student.class_id == Class.id)
+                    .where(
+                        Class.owner_uid == user.uid,
+                        (Assignment.lesson_no < Student.first_lesson_no)
+                        | and_(
+                            Student.last_lesson_no.is_not(None),
+                            Assignment.lesson_no > Student.last_lesson_no,
+                        ),
+                    )
+                )
+            ).scalar_one()
+            + (
+                await db.execute(
+                    select(func.count(FeedbackSnapshot.id))
+                    .join(Student, FeedbackSnapshot.student_id == Student.id)
+                    .join(Assignment, FeedbackSnapshot.assignment_id == Assignment.id)
+                    .join(Class, Student.class_id == Class.id)
+                    .where(
+                        Class.owner_uid == user.uid,
+                        (Assignment.lesson_no < Student.first_lesson_no)
+                        | and_(
+                            Student.last_lesson_no.is_not(None),
+                            Assignment.lesson_no > Student.last_lesson_no,
+                        ),
+                    )
+                )
+            ).scalar_one(),
             # 预习功能（V0.11.0）：答题卡已录的批次数 / 有预习错题登记的提交数（排查预习联动问题）
             "preview_answered_assignments": (
                 await db.execute(
