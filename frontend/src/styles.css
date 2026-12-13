@@ -359,16 +359,16 @@ a.row:hover { background: var(--bg-soft); }
 .question-top-stem { color: var(--ink); font-size: var(--t-strong); line-height: 1.6; }
 .question-top-options { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s4); list-style: none; margin: var(--s2) 0; padding: 0; color: var(--ink-2); font-size: var(--t-caption); }
 .question-top-answer { display: inline-block; margin-top: var(--s2); border: 1px solid var(--accent-line); border-radius: var(--r-sm); background: var(--accent-bg); color: var(--accent-hover); padding: 0 var(--s2); font-size: var(--t-body); font-weight: 600; }
-.question-workspace-grid { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: var(--s4); align-items: stretch; }
-.question-explanation-panel { min-width: 0; display: flex; flex-direction: column; padding-right: var(--s4); border-right: 1px solid var(--line); }
-.question-explanation-panel textarea { flex: 1; resize: none; }
+.question-workspace-grid { display: grid; grid-template-columns: minmax(0, 1fr) 280px; grid-template-rows: minmax(0, 1fr); gap: var(--s4); align-items: stretch; max-height: 320px; }
+.question-explanation-panel { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; padding-right: var(--s4); border-right: 1px solid var(--line); }
+.question-explanation-panel textarea { flex: 1; min-height: 0; resize: none; }
 .question-panel-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); min-height: 30px; margin-bottom: var(--s3); }
 .question-panel-head > span { font-size: var(--t-title); font-weight: 600; }
 .question-draft-tools { display: flex; gap: var(--s2); align-items: center; margin-bottom: var(--s3); }
 .question-editor-actions { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); }
-.score-panel { min-width: 0; display: flex; flex-direction: column; }
+.score-panel { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .score-panel-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); min-height: 30px; margin-bottom: var(--s3); font-size: var(--t-strong); font-weight: 600; }
-.score-panel-body { flex: 1; border: 1px solid var(--line); border-radius: var(--r-md); padding: var(--s3); }
+.score-panel-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; border: 1px solid var(--line); border-radius: var(--r-md); padding: var(--s3); }
 .score-mode-label { color: var(--accent); border: 1px solid var(--accent-line); border-radius: 999px; padding: 0 var(--s2); font-size: var(--t-micro); font-weight: 400; }
 .score-current { display: flex; align-items: baseline; justify-content: center; margin: 0 0 var(--s3); font-family: var(--font-mono); }
 .score-current-value {
@@ -400,6 +400,8 @@ a.row:hover { background: var(--bg-soft); }
 }
 .score-current-max { color: var(--ink-2); font-size: var(--t-body); margin-left: var(--s2); }
 .score-endpoints { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2); }
+.score-endpoints.centered { flex: 1; display: flex; align-items: center; }
+.score-endpoints.centered .score-endpoint { flex: 1; }
 .score-endpoint { border: 1px solid currentColor; border-radius: var(--r-sm); background: var(--surface); cursor: pointer; padding: var(--s2); font-size: var(--t-strong); }
 .score-endpoint.zero { color: var(--danger); }
 .score-endpoint.full { color: var(--success); }
@@ -430,9 +432,10 @@ a.row:hover { background: var(--bg-soft); }
 .saved-note-meta .btn { margin-left: auto; }
 .saved-note-replace { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); border-top: 1px solid var(--line); margin-top: var(--s3); padding-top: var(--s3); color: var(--danger); }
 @media (max-width: 760px) {
-  .question-workspace-grid { grid-template-columns: minmax(0, 1fr); }
+  .question-workspace-grid { grid-template-columns: minmax(0, 1fr); height: auto; }
   .score-panel { order: -1; }
   .question-explanation-panel { border-right: none; border-bottom: 1px solid var(--line); padding-right: 0; padding-bottom: var(--s4); }
+  .question-explanation-panel textarea { min-height: 140px; }
   .score-step-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .question-editor-actions, .saved-note-replace { flex-wrap: wrap; }
 }

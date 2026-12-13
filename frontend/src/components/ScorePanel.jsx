@@ -90,7 +90,7 @@ export default function ScorePanel({ value, maxScore, mode = "partial", onChange
         )}
         <span className="score-current-max">/ {displayMax(maxScore)}</span>
       </div>
-      <div className="score-endpoints">
+      <div className={`score-endpoints${stepValues.length === 0 ? " centered" : ""}`}>
         <button
           type="button"
           className={`score-endpoint zero${Number(value) === 0 ? " selected" : ""}`}

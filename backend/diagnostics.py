@@ -48,7 +48,7 @@ from models import (
     WeeklyReport,
 )
 
-APP_VERSION = "0.30.0"
+APP_VERSION = "0.30.1"
 # 与 frontend/src/legal/changelog.js 的 AGREEMENT_VERSION 保持同步（核对用户看到的协议是否最新）
 AGREEMENT_VERSION = "2026-12-13.2"
 _STARTED_AT = datetime.now(timezone.utc)
