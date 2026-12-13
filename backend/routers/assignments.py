@@ -60,6 +60,7 @@ logger.setLevel(logging.INFO)
 
 SUBMISSION_STATUSES = ("待批改", "已批改", "缺作业", "未交")
 QUESTION_MODES = ("verbatim", "ai_expand", "manual")
+SCORE_MODES = ("binary", "partial")
 
 
 async def _assignment_progress(db: AsyncSession, a: Assignment) -> dict:
@@ -609,6 +610,7 @@ class QuestionIn(BaseModel):
     standard_answer: str = ""
     explanation: str = ""
     score_weight: float = 5.0
+    score_mode: str = "partial"
 
 
 class QuestionsBatchIn(BaseModel):
@@ -630,6 +632,8 @@ async def create_questions(
     for item in body.questions:
         if item.mode not in QUESTION_MODES:
             raise HTTPException(status_code=400, detail=f"未知题目模式：{item.mode}")
+        if item.score_mode not in SCORE_MODES:
+            raise HTTPException(status_code=400, detail=f"未知给分方式：{item.score_mode}")
         if not item.section.strip():
             raise HTTPException(status_code=400, detail="板块名不能为空")
 
@@ -658,6 +662,7 @@ async def create_questions(
             standard_answer=item.standard_answer,
             explanation=item.explanation,
             score_weight=item.score_weight,
+            score_mode=item.score_mode,
         )
         db.add(q)
         created.append(q)
@@ -675,6 +680,7 @@ class QuestionPutIn(BaseModel):
     standard_answer: str = ""
     explanation: str = ""
     score_weight: float = 5.0
+    score_mode: str = "partial"
 
 
 class QuestionsPutIn(BaseModel):
@@ -699,6 +705,8 @@ async def replace_questions(
     for item in body.questions:
         if item.mode not in QUESTION_MODES:
             raise HTTPException(status_code=400, detail=f"未知题目模式：{item.mode}")
+        if item.score_mode not in SCORE_MODES:
+            raise HTTPException(status_code=400, detail=f"未知给分方式：{item.score_mode}")
         if not item.section.strip():
             raise HTTPException(status_code=400, detail="板块名不能为空")
         if not item.standard_answer.strip():
@@ -736,6 +744,7 @@ async def replace_questions(
                 standard_answer=item.standard_answer,
                 explanation=item.explanation,
                 score_weight=item.score_weight,
+                score_mode=item.score_mode,
             )
             if item.id is not None:
                 q = by_id[item.id]

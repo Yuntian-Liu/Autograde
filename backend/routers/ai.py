@@ -11,12 +11,14 @@ import logging
 import time
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from access import owned_assignment, owned_question
+from chat_context import needs_question_lookup, resolve_question_context
 from ai import (
     AIParseError,
     APITimeoutError,
@@ -30,15 +32,17 @@ from ai import (
 from ai import _model as ai_model
 from auth.dependencies import get_current_user
 from auth.models import User
-from auth.utils import check_ai_rate
+from auth.utils import check_ai_rate, check_chat_context_rate
 from database import get_db
 from llm_events_store import record_llm_call
+from models import Question
 from preview_ai import parse_preview_stream
 
 router = APIRouter(prefix="/api/ai", tags=["ai"])
 
 TIMEOUT_HINT = "AI 响应超时，文档可能过长，请分段粘贴后重试"
 AI_RATE_HINT = "AI 调用过于频繁，请稍后再试"
+CHAT_CONTEXT_RATE_HINT = "题目查找过于频繁，请稍后再试"
 
 # 拆题任务表（内存，单实例）：job_id -> {uid, status, done_count, data/error, created}
 _PARSE_JOBS: dict[str, dict] = {}
@@ -183,13 +187,15 @@ async def get_parse_job(job_id: str, user: User = Depends(get_current_user)) -> 
 
 class ChatIn(BaseModel):
     messages: list[dict] = Field(..., max_length=20)
-    assignment_id: int | None = None  # 仅成本归属上下文，不进 prompt（盲答原则）
+    assignment_id: int | None = None
     web_search: bool = False
+    selected_question_ids: list[int] = Field(default_factory=list, max_length=20)
+    previous_question_ids: list[int] = Field(default_factory=list, max_length=20)
 
 
 @router.post("/chat")
-async def chat_api(body: ChatIn, user: User = Depends(get_current_user)):
-    """AI 助教浮窗问答（SSE 流式）：通用问答无角色设定，ESA 对持续字节流不掐。"""
+async def chat_api(request: Request, body: ChatIn, user: User = Depends(get_current_user)):
+    """通用问答按明确引用注入当前批次题目；本地消歧不产生模型调用。"""
     msgs = []
     for m in body.messages:
         role = m.get("role")
@@ -201,17 +207,86 @@ async def chat_api(body: ChatIn, user: User = Depends(get_current_user)):
         msgs.append({"role": role, "content": content})
     if not msgs or msgs[-1]["role"] != "user":
         raise HTTPException(status_code=400, detail="最后一条必须是提问")
-    if not check_ai_rate(user.uid):
-        raise HTTPException(status_code=429, detail=AI_RATE_HINT)
-    if body.assignment_id is not None:
-        from database import SessionLocal
 
+    latest = msgs[-1]["content"]
+    lookup = needs_question_lookup(latest, body.selected_question_ids, body.previous_question_ids)
+    resolution = {"status": "none", "questions": [], "groups": [], "message": ""}
+    from database import SessionLocal
+
+    if lookup and not check_chat_context_rate(user.uid):
+        raise HTTPException(status_code=429, detail=CHAT_CONTEXT_RATE_HINT)
+    if body.assignment_id is not None:
         async with SessionLocal() as db:
             await owned_assignment(db, body.assignment_id, user)
+            if lookup:
+                questions = (
+                    await db.execute(
+                        select(Question).where(Question.assignment_id == body.assignment_id).order_by(Question.id)
+                    )
+                ).scalars().all()
+                resolution = resolve_question_context(
+                    latest,
+                    list(questions),
+                    selected_ids=body.selected_question_ids,
+                    previous_ids=body.previous_question_ids,
+                )
+    elif lookup:
+        resolution = {
+            "status": "not_found",
+            "questions": [],
+            "groups": [],
+            "message": "当前对话没有可读取的作业批次，请从批改页面发起题目问答",
+        }
+
+    if lookup:
+        logging.getLogger("autograde.ai").info(
+            "chat 题库上下文 rid=%s assignment=%s status=%s resolver=%s questions=%s candidates=%s total=%s truncated=%s chars=%s",
+            request.headers.get("X-Request-ID", ""),
+            body.assignment_id,
+            resolution["status"],
+            resolution.get("resolver", ""),
+            [q["id"] for q in resolution.get("questions", [])],
+            sum(len(group["candidates"]) for group in resolution.get("groups", [])),
+            resolution.get("total_candidates", 0),
+            resolution.get("truncated", False),
+            resolution.get("context_chars", 0),
+        )
+    if resolution["status"] not in ("none", "resolved"):
+        async def local_gen():
+            payload = {
+                "type": "context",
+                "status": resolution["status"],
+                "questions": resolution.get("questions", []),
+                "groups": resolution.get("groups", []),
+                "message": resolution.get("message", ""),
+                "resolver": resolution.get("resolver", ""),
+                "truncated": resolution.get("truncated", False),
+                "total_candidates": resolution.get("total_candidates", 0),
+            }
+            yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+            done = {
+                **payload,
+                "type": "done",
+                "usage": {},
+                "metrics": {"total_ms": 0},
+                "cost_yuan": 0,
+                "price_tier": "",
+                "web_search_count": 0,
+                "provider_request_id": "",
+            }
+            yield f"data: {json.dumps(done, ensure_ascii=False)}\n\n"
+
+        return StreamingResponse(local_gen(), media_type="text/event-stream")
+
+    if not check_ai_rate(user.uid):
+        raise HTTPException(status_code=429, detail=AI_RATE_HINT)
     try:
         ensure_available()
     except AIUnavailable as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
+
+    context_questions = resolution.get("questions", [])
+    question_context = resolution.get("context", "")
 
     async def gen():
         usage = None
@@ -222,7 +297,18 @@ async def chat_api(body: ChatIn, user: User = Depends(get_current_user)):
         provider_request_id = ""
         stage = "preparing"
         try:
-            async for event in chat_stream(msgs, web_search=body.web_search):
+            if context_questions:
+                payload = {
+                    "type": "context",
+                    "status": "resolved",
+                    "questions": context_questions,
+                    "groups": [],
+                    "message": "",
+                    "resolver": resolution.get("resolver", ""),
+                    "context_chars": resolution.get("context_chars", 0),
+                }
+                yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+            async for event in chat_stream(msgs, web_search=body.web_search, question_context=question_context):
                 provider_request_id = event.get("provider_request_id") or provider_request_id
                 if event["type"] == "stage":
                     stage = event["stage"]
@@ -255,12 +341,15 @@ async def chat_api(body: ChatIn, user: User = Depends(get_current_user)):
                     )
                     payload = {
                         "type": "done",
+                        "status": "completed",
                         "usage": usage or {},
                         "metrics": metrics,
                         "cost_yuan": (settle or {}).get("cost_yuan", 0),
                         "price_tier": (settle or {}).get("price_tier", ""),
                         "web_search_count": web_search_count,
                         "provider_request_id": provider_request_id,
+                        "questions": context_questions,
+                        "resolver": resolution.get("resolver", ""),
                     }
                     yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
         except Exception as e:

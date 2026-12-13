@@ -42,6 +42,7 @@ export default function QuestionBatchEdit() {
             explanation: q.explanation || "",
             mode: q.mode,
             score_weight: q.score_weight,
+            score_mode: q.score_mode || "partial",
           }))
         );
         setRows(flat);
@@ -82,6 +83,7 @@ export default function QuestionBatchEdit() {
           standard_answer: r.standard_answer,
           explanation: r.explanation,
           score_weight: r.score_weight,
+          score_mode: r.score_mode || "partial",
         })),
         section_order: sectionOrder,
       });

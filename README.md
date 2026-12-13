@@ -4,7 +4,7 @@ A personal grading workbench for English teaching assistants — classes → ass
 
 英语作业批改工作台：客观题零 AI 自动拼装，批改过程自动沉淀数据资产。
 
-![version](https://img.shields.io/badge/version-0.29.1-0d9aa7)
+![version](https://img.shields.io/badge/version-0.30.0-0d9aa7)
 ![license](https://img.shields.io/badge/license-Apache--2.0%20%2B%20Commons%20Clause-c05a45)
 ![python](https://img.shields.io/badge/python-3.13%2B-3d9a72)
 ![react](https://img.shields.io/badge/react-18-0d9aa7)
@@ -19,7 +19,9 @@ A personal grading workbench for English teaching assistants — classes → ass
 - **Sectioned question entry** — AI review and batch editing provide section navigation, highlighted sticky headers, live question/score summaries, and row-level validation with precise error focusing
 - **Zero-AI deterministic assembly** — feedback text is assembled from frozen database entries: titles follow per-series naming rules, scores and 12-tier ratings are computed server-side
 - **Score & GPA views** — switch between exact percentages and a 4.33-scale observational GPA without changing grading data or parent feedback
-- **AI as one-shot assistant** — paste raw answer text, AI splits it into a structured draft with task-based real stages and progress; humans review and freeze. AI never touches frozen content
+- **AI as one-shot assistant** — paste raw answer text, AI splits it into a structured draft with task-based real stages and progress; humans review and freeze. Frozen content is never rewritten; only teacher-initiated explanation drafting and explicitly referenced question chat can read it on demand
+- **Context-aware AI assistant** — answers general questions, or reads only the explicitly referenced questions in the current batch, with disambiguation, clickable sources, and follow-up context
+- **Flexible grading workspace** — AI-suggested objective or step-based scoring with manual override, one-click zero/full credit, equal-width half-point buttons, arbitrary decimal input, and reusable non-default explanations from other students
 - **Reports & workspaces** — class/student statistics, batch analysis, weekly assistant reports, image notes, and isolated temporary grading batches
 - **Three question modes** — `verbatim` (frozen explanation rendered as-is), `ai_expand` (teacher describes the error point → AI drafts → human finalizes), `manual`
 - **Accounts & security** — email code / password / UID login, invite-code registration, admin dashboard (AI usage with peak/off-peak pricing, phrases, invite codes, security events, backup), rate limiting, sanitized diagnostics export

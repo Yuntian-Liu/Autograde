@@ -14,6 +14,7 @@ from collections.abc import AsyncGenerator
 from dotenv import load_dotenv
 from openai import APITimeoutError, AsyncOpenAI
 
+from chat_context import augment_messages
 from models import Question
 
 load_dotenv()
@@ -101,10 +102,11 @@ _PARSE_SYSTEM = """你是英语助教的题库录入助手。用户会粘贴一�
    - mode：建议处理模式，三选一：
      verbatim=客观题且有解析可直出；ai_expand=有答案但无解析的造句/开放类；manual=答案为图片（连线/勾选等）或需人工个性化点评
    - score_weight：建议分值权重（1-10 的数字，按题目难度与题量估算，总和接近 100 为佳）
+   - score_mode：建议给分方式，二选一：binary=选择/判断等通常只有 0 分和满分的客观题；partial=需要按 0.5 步进给部分分的主观题、填空题或开放题。只根据题目形式建议，老师会在冻结前人工确认；拿不准时输出 partial
 9. 只输出 JSON，不要任何额外文字、注释或 Markdown 代码块
 
 输出格式：
-{"sections": [{"section": "板块名", "questions": [{"seq": 1, "stem": "", "options": [], "standard_answer": "", "explanation": "", "mode": "verbatim", "score_weight": 5.0}]}]}"""
+{"sections": [{"section": "板块名", "questions": [{"seq": 1, "stem": "", "options": [], "standard_answer": "", "explanation": "", "mode": "verbatim", "score_weight": 5.0, "score_mode": "partial"}]}]}"""
 
 _DRAFT_SYSTEM = """你是英语助教，为老师起草发给家长的分题讲解。根据题目、标准答案与老师描述的学生错点，写一段亲切、具体、可读的讲解（中文为主，可引用英文原句），80-150 字，结尾给一个可执行的改进建议。只输出讲解正文。"""
 
@@ -665,9 +667,11 @@ async def analyze_weekly_stream(evidence_text: str) -> AsyncGenerator[dict, None
     }
 
 
-async def chat_stream(messages: list[dict], web_search: bool = False) -> AsyncGenerator[dict, None]:
-    """AI 助教通用问答：流式直答，无 system 角色设定（碳碳定：单纯接入模型能力）。
-    内容安全由模型侧承担；计时/用量/缓存拆分与全站 AI 调用同口径。"""
+async def chat_stream(
+    messages: list[dict], web_search: bool = False, question_context: str = ""
+) -> AsyncGenerator[dict, None]:
+    """通用问答保持无角色设定；明确题目资料只作为最新问题的中立背景。"""
+    messages = augment_messages(messages, question_context)
     if web_search:
         async for event in _chat_web_search_stream(messages):
             yield event

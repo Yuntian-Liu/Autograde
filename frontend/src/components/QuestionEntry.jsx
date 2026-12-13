@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { App as AntApp, AutoComplete, Input, InputNumber, Modal, Select } from "antd";
 import { apiPost, clearToken, getToken, UNAUTHORIZED_EVENT } from "../api";
-import { MODE_LABELS } from "../meta";
+import { MODE_LABELS, SCORE_MODE_LABELS } from "../meta";
 import { trackedFetch } from "../utils/trackedFetch";
 import { clientLog } from "../utils/clientLog";
 import AICallStatus from "./AICallStatus";
 
 const MODE_OPTIONS = Object.entries(MODE_LABELS).map(([value, label]) => ({ value, label }));
+const SCORE_MODE_OPTIONS = Object.entries(SCORE_MODE_LABELS).map(([value, label]) => ({ value, label }));
 
 function emptyRow(section, weight = 5) {
   return {
@@ -18,6 +19,7 @@ function emptyRow(section, weight = 5) {
     explanation: "",
     mode: "verbatim",
     score_weight: weight,
+    score_mode: "partial",
   };
 }
 
@@ -121,13 +123,29 @@ export function SectionsEditor({ rows, setRows, sections, movable = false, enhan
   }
 
   function addRowTo(group) {
-    const weight = rows[group.indices[0]]?.score_weight ?? 5;
-    setRows((prev) => [...prev, emptyRow(group.section, weight)]);
+    const first = rows[group.indices[0]];
+    setRows((prev) => [...prev, {
+      ...emptyRow(group.section, first?.score_weight ?? 5),
+      score_mode: first?.score_mode || "partial",
+    }]);
+  }
+
+  function applyScoreModeToAll(value) {
+    setRows((prev) => prev.map((row) => ({ ...row, score_mode: value })));
+    message.success(`整批已设为${SCORE_MODE_LABELS[value]}`);
+    clientLog.operation("question_score_mode_batch", "apply", { scope: "all", count: rows.length, scoreMode: value });
   }
 
   return (
     <div className={`sections-editor ${enhancedLayout ? "sections-editor-enhanced" : "sections-editor-legacy"}`} ref={editorRef}>
       <div className="editor-toolbar">
+        <Select
+          value={null}
+          placeholder="整批给分方式"
+          onChange={applyScoreModeToAll}
+          options={SCORE_MODE_OPTIONS}
+          style={{ width: 150 }}
+        />
         <button type="button" className="btn" onClick={fillExplanationPrefix}>
           统一补「解析：」前缀
         </button>
@@ -157,6 +175,9 @@ export function SectionsEditor({ rows, setRows, sections, movable = false, enhan
         const totalWeight = Math.round(
           g.indices.reduce((sum, idx) => sum + Number(rows[idx].score_weight || 0), 0) * 100
         ) / 100;
+        const groupScoreMode = g.indices.every(
+          (idx) => (rows[idx].score_mode || "partial") === (first?.score_mode || "partial")
+        ) ? first?.score_mode || "partial" : undefined;
         const missingSec = !g.section.trim(); // 缺板块名：实时红标，不等提交才发现
         // key 用首行索引而非板块名：板块名一改就 remount 会导致输入框每敲一个字丢焦点
         return (
@@ -202,6 +223,18 @@ export function SectionsEditor({ rows, setRows, sections, movable = false, enhan
                     </button>
                   </span>
                 )}
+                <Select
+                  value={groupScoreMode}
+                  placeholder="统一给分"
+                  onChange={(value) => {
+                    patchGroup(g.indices, { score_mode: value });
+                    clientLog.operation("question_score_mode_batch", "apply", {
+                      scope: "section", section: gi + 1, count: g.indices.length, scoreMode: value,
+                    });
+                  }}
+                  options={SCORE_MODE_OPTIONS}
+                  style={{ width: 130 }}
+                />
                 <InputNumber
                   min={0.5}
                   step={0.5}
@@ -238,6 +271,13 @@ export function SectionsEditor({ rows, setRows, sections, movable = false, enhan
                       onChange={(v) => patchRow(idx, "mode", v)}
                       options={MODE_OPTIONS}
                       style={{ width: 110 }}
+                    />
+                    <Select
+                      value={r.score_mode || "partial"}
+                      onChange={(v) => patchRow(idx, "score_mode", v)}
+                      options={SCORE_MODE_OPTIONS}
+                      style={{ width: 110 }}
+                      aria-label={`第 ${idx + 1} 题给分方式`}
                     />
                     <button
                       className="btn qrow-del"
@@ -293,6 +333,7 @@ async function freezeQuestions(assignmentId, rows) {
     standard_answer: r.standard_answer,
     explanation: r.explanation,
     score_weight: r.score_weight,
+    score_mode: r.score_mode || "partial",
   }));
   return apiPost(`/assignments/${assignmentId}/questions`, { questions: payload });
 }
@@ -304,6 +345,7 @@ export function validateRows(rows) {
     if (invalidQuestionSeq(r.seq)) {
       return `第 ${i + 1} 题（${r.section.trim() || "未命名板块"}）的题号「${String(r.seq).slice(0, 40)}」不是正整数，请修改或清空`;
     }
+    if (!["binary", "partial"].includes(r.score_mode || "partial")) return `第 ${i + 1} 题给分方式无效`;
     if (!r.standard_answer.trim()) return `第 ${i + 1} 题缺少标准答案`;
   }
   return null;
@@ -385,6 +427,7 @@ function flattenDraft(draft) {
       explanation: q.explanation || "",
       mode: MODE_LABELS[q.mode] ? q.mode : "verbatim",
       score_weight: q.score_weight ?? 5,
+      score_mode: ["binary", "partial"].includes(q.score_mode) ? q.score_mode : "partial",
     }))
   );
 }

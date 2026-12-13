@@ -48,9 +48,9 @@ from models import (
     WeeklyReport,
 )
 
-APP_VERSION = "0.29.1"
+APP_VERSION = "0.30.0"
 # 与 frontend/src/legal/changelog.js 的 AGREEMENT_VERSION 保持同步（核对用户看到的协议是否最新）
-AGREEMENT_VERSION = "2026-12-04"
+AGREEMENT_VERSION = "2026-12-13.2"
 _STARTED_AT = datetime.now(timezone.utc)
 
 MAX_LOG_ENTRIES = 500
@@ -180,6 +180,16 @@ async def build_diagnostics(db: AsyncSession, user: User) -> dict:
         )
     ).all()
     submissions_by_status = {status: n for status, n in sub_status_rows}
+    score_mode_rows = (
+        await db.execute(
+            select(func.coalesce(Question.score_mode, "partial"), func.count(Question.id))
+            .join(Assignment, Question.assignment_id == Assignment.id)
+            .join(Class, Assignment.class_id == Class.id)
+            .where(Class.owner_uid == user.uid)
+            .group_by(Question.score_mode)
+        )
+    ).all()
+    questions_by_score_mode = {mode or "partial": n for mode, n in score_mode_rows}
 
     # LLM 调用按功能拆分（排查 AI 类问题：拆题 vs 起草各自量与失败）
     llm_feature_rows = (
@@ -621,6 +631,7 @@ async def build_diagnostics(db: AsyncSession, user: User) -> dict:
                 )
             ).scalar_one(),
             "submissions_by_status": submissions_by_status,
+            "questions_by_score_mode": questions_by_score_mode,
             "exempt_submissions": submissions_by_status.get("免批", 0),
             "participation_exempt_inside": (
                 await db.execute(

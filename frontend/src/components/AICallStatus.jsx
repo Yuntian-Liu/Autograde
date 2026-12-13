@@ -8,6 +8,7 @@ const STAGE_LABELS = {
   validating: "正在校验结果",
   saving: "正在保存",
   done: "已完成",
+  context: "已读取题目，准备回答",
 };
 
 export default function AICallStatus({ progress, elapsed = 0, showDoneCount = false, compact = false }) {
@@ -25,6 +26,7 @@ export default function AICallStatus({ progress, elapsed = 0, showDoneCount = fa
       <div className="ai-call-metrics">
         {progress.model && <span>{progress.model}</span>}
         {showDoneCount && <span>已整理 {progress.done_count || 0} 题</span>}
+        {progress.context_count > 0 && <span>已读取 {progress.context_count} 题</span>}
         <span>已接收 {(progress.recv_chars || 0).toLocaleString()} 字符</span>
       </div>
       {failed && (

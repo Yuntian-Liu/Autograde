@@ -13,6 +13,15 @@ export const MODE_LABELS = {
   manual: "人工填充",
 };
 
+export const SCORE_MODE_LABELS = {
+  binary: "客观给分",
+  partial: "步进给分",
+};
+
+export function scoreModeLabel(mode) {
+  return SCORE_MODE_LABELS[mode] || SCORE_MODE_LABELS.partial;
+}
+
 export function modeLabel(mode) {
   return MODE_LABELS[mode] || mode;
 }

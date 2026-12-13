@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { App as AntApp, AutoComplete, Input, InputNumber, Modal, Select } from "antd";
 import { apiPatch } from "../api";
-import { MODE_LABELS } from "../meta";
+import { MODE_LABELS, SCORE_MODE_LABELS } from "../meta";
 
 const MODE_OPTIONS = Object.entries(MODE_LABELS).map(([value, label]) => ({ value, label }));
+const SCORE_MODE_OPTIONS = Object.entries(SCORE_MODE_LABELS).map(([value, label]) => ({ value, label }));
 
 // 题库单题编辑窗：题干/答案/解析/模式/权重/板块/题号全可改，走 PATCH
 export default function QuestionEditModal({ question, sections, open, onClose, onSaved }) {
@@ -37,6 +38,7 @@ export default function QuestionEditModal({ question, sections, open, onClose, o
         standard_answer: form.standard_answer,
         explanation: form.explanation,
         score_weight: form.score_weight,
+        score_mode: form.score_mode || "partial",
       });
       message.success("题目已更新");
       onSaved();
@@ -72,6 +74,8 @@ export default function QuestionEditModal({ question, sections, open, onClose, o
         <InputNumber min={1} value={form.seq} onChange={(v) => patch("seq", v)} />
         <span className="flab">模式</span>
         <Select value={form.mode} onChange={(v) => patch("mode", v)} options={MODE_OPTIONS} />
+        <span className="flab">给分方式</span>
+        <Select value={form.score_mode || "partial"} onChange={(v) => patch("score_mode", v)} options={SCORE_MODE_OPTIONS} />
         <span className="flab">权重</span>
         <InputNumber
           min={0.5}

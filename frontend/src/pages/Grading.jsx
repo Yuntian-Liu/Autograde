@@ -1563,6 +1563,7 @@ export default function Grading() {
         note={editingQid ? currentNotes[editingQid] : ""}
         score={editingQid ? currentScores[editingQid] ?? 0 : 0}
         maxScore={editingQuestion?.score_weight || 0}
+        studentId={current?.id}
         open={Boolean(editingQid)}
         onClose={() => setEditingQid(null)}
         onSave={(note, awardedScore) => saveNote(editingQid, note, awardedScore)}

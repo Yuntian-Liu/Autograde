@@ -184,6 +184,14 @@ def check_ai_rate(uid: int) -> bool:
     return _sliding_window(_ai_rate, f"u{uid}", 12, 60)
 
 
+# 助教本地查题：独立轻量限流，不消耗真实 AI 调用额度
+_chat_context_rate: dict[str, list[float]] = {}
+
+
+def check_chat_context_rate(uid: int) -> bool:
+    return _sliding_window(_chat_context_rate, f"u{uid}", 60, 60)
+
+
 # ===== 邀请码生成（AG- + 8 位大写 hex，约 43 亿组合）=====
 def generate_invite_code() -> str:
     return f"AG-{secrets.token_hex(4).upper()}"

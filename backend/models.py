@@ -100,7 +100,7 @@ class Assignment(Base):
 
 
 class Question(Base):
-    """题目：解析原文冻结入库，永不经过 AI；score_weight 为 AI 预填 + 人工确认值。"""
+    """题目：解析原文冻结入库，AI 仅在授权功能中按题只读、绝不改写；score_weight 为 AI 预填 + 人工确认值。"""
 
     __tablename__ = "questions"
 
@@ -114,6 +114,7 @@ class Question(Base):
     standard_answer: Mapped[str] = mapped_column(Text, default="")
     explanation: Mapped[str] = mapped_column(Text, default="")  # 冻结解析原文
     score_weight: Mapped[float] = mapped_column(Float, default=5.0)
+    score_mode: Mapped[str] = mapped_column(String(16), default="partial")  # binary=客观 0/满分；partial=0.5 步进
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
     assignment: Mapped[Assignment] = relationship(back_populates="questions")

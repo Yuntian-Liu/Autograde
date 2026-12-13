@@ -145,6 +145,7 @@ def question_brief(q: Question) -> dict:
         "standard_answer": q.standard_answer,
         "explanation": q.explanation,
         "score_weight": q.score_weight,
+        "score_mode": getattr(q, "score_mode", "partial") or "partial",
     }
 
 
